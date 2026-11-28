@@ -2507,6 +2507,37 @@ local function red_bar(value, tooltip)
     }
 end
 
+--- The other buildings that can make a project's recipe, and how many of each give the same output.
+---@param p BCE.Project
+---@return LocalisedString?
+local function alternatives_tooltip(p)
+    local alts = p.alternatives
+    if (not alts or #alts == 0) then
+        return nil
+    end
+    local out = { "", { "gui.bottleneck-calc-extreme-projects-alts-title" } }
+    local shown, total = 0, 0
+    for _, a in ipairs(alts) do
+        if (not a.prod) then
+            total = total + 1
+        end
+        if (a.prod or shown < model.SHOW_ALTERNATIVES) then
+            if (not a.prod) then
+                shown = shown + 1
+            end
+            local line = "\n[entity=" .. a.entity.name .. "]"
+            for _, m in ipairs(a.modules) do
+                line = line .. "[item=" .. m.module.name .. "]"
+            end
+            out[#out + 1] = line .. " " .. string.format("%.1f", a.count)
+        end
+    end
+    if (total > shown) then
+        out[#out + 1] = { "", "\n", { "gui.bottleneck-calc-extreme-projects-alts-more", tostring(total - shown) } }
+    end
+    return out
+end
+
 ---@param s BCE.PlayerStorage
 render_projects = function(s)
     local ui = s.gui
@@ -2579,10 +2610,18 @@ render_projects = function(s)
         local quality = p.quality or prototypes.quality.normal
         local conf = { type = "crafting-machine", entity = p.entity, quality = quality, module_effects = p.module_effects or {},
             recipe = p.recipe, recipe_quality = quality }
+        local alts_tip = alternatives_tooltip(p)
+        local entity_icon = create_node_icon(api.configuration.gui_entity(conf), nil, { type = "entity", name = p.entity.name })
+        if (alts_tip) then
+            -- under the building's own tooltip
+            local target = (entity_icon[1] and entity_icon[1].ignored_by_interaction == false) and entity_icon[1] or entity_icon
+            local own = target.tooltip
+            target.tooltip = (own and own ~= "") and { "", own, "\n\n", alts_tip } or alts_tip
+        end
         local icons = { type = "flow", style = "packed_horizontal_flow", style_mods = { vertical_align = "center" },
             { type = "label", caption = tostring(k), style_mods = { font_color = color_grey, width = 20 } },
             create_node_icon(api.configuration.gui_recipe(conf), nil, recipe_pipette(conf)),
-            create_node_icon(api.configuration.gui_entity(conf), nil, { type = "entity", name = p.entity.name }),
+            entity_icon,
         }
         -- the modules it was tried with (a Pyanodon's farm's own): the hidden TURD beacon fills itself
         for _, m in ipairs(conf.module_effects.modules or {}) do
@@ -2624,7 +2663,7 @@ render_projects = function(s)
         end
         flib_gui.add(tbl, {
             icons,
-            { type = "label", caption = string.format("%.1f", p.x) },
+            { type = "label", caption = string.format("%.1f", p.x), tooltip = alts_tip },
             bar(max_saved > 0 and p.saved / max_saved or 0, { "gui.bottleneck-calc-extreme-projects-saves-tooltip", string.format("%.0f", p.saved),
                 string.format("%.0f", pr.extra_hassle) }),
             rent,

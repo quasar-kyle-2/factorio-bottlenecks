@@ -2374,7 +2374,7 @@ end
 ---@param force LuaForce
 ---@param surface LuaSurface
 function model.whatif_start(built, scan, force, surface)
-    local job = { phase = "cands", k = 1, tests = {}, results = {} }
+    local job = { phase = "cands", k = 1, tests = {}, results = {}, force = force, surface = surface }
     if (not built.cand_list) then
         job.cjob = candidates_start(scan, built, force, surface)
     end
@@ -2452,7 +2452,8 @@ function model.whatif_step(job, built, scan, budget)
         -- the whole search in this tick (the pane said "Looking for projects to try..." since the last)
         if (job.cjob) then
             built.cand_list, built.cand_sig = candidates_find(job.cjob, built), job.cjob.sig
-            job.cjob = nil
+            -- kept for the shown projects' other buildings (project_alternatives)
+            job.ctx, job.cjob = job.cjob, nil
         end
         -- the columns and a pass over the plan
         whatif_prepare(job, built, scan)
@@ -2491,7 +2492,144 @@ function model.whatif_step(job, built, scan, budget)
     return false
 end
 
+-- Other buildings for a project: every building type you can build that can make its recipe
+-- (outclassed ones too), with how many of them make as much of its main product as the
+-- recommended buildings. They get the project's modules (filling their own slots, where they
+-- fit) and their own TURD upgrade. A project without modules also gets its own building with
+-- every slot filled with the best productivity module you can make that fits.
+
+--- Alternatives shown per project (more are counted, not listed).
+model.SHOW_ALTERNATIVES = 10
+
+---@class BCE.Alternative
+---@field entity LuaEntityPrototype
+---@field modules { module: LuaItemPrototype, count: integer }[]
+---@field count number buildings for the same output
+---@field fueled boolean burns fuel (a burner or fluid fuel)
+---@field hassle number build cost of them all
+---@field main true? the recommended building
+---@field prod true? the recommended building with productivity modules
+
+--- One building's production and build cost, or nil when it can't run the recipe.
+---@return { id: string, node: Rates.Node, amount: number }[]?
+---@return number? hassle
+local function building_output(ctx, conf)
+    local ok, raw = pcall(api.configuration.get_production, conf,
+        { force = ctx.force, surface = ctx.surface, use_pollution = false })
+    if (not ok or not raw) then
+        return nil
+    end
+    raw = farm_amounts(conf, raw)
+    local summed = sum_amounts(raw)
+    return summed, building_cost({ conf = conf, amounts = summed }, ctx.lane)
+end
+
+--- How much of a recipe's main product one building makes per second (all it makes, when that
+--- can't be told).
+local function main_rate(summed, recipe)
+    local product = recipe.main_product or (recipe.products and recipe.products[1])
+    local total = 0
+    for _, am in ipairs(summed) do
+        if (am.amount > 0) then
+            local node = am.node
+            local name = node.item and node.item.name or node.fluid and node.fluid.name
+            if (product and name == product.name) then
+                return am.amount
+            end
+            total = total + am.amount
+        end
+    end
+    return total
+end
+
+---@param ctx table candidates_start
+---@param p BCE.Project
+---@return BCE.Alternative[] the productivity option first, then no fuel first, least build cost first
+local function project_alternatives(ctx, p)
+    local recipe, normal = p.recipe, prototypes.quality["normal"]
+    local setup = ctx.modules
+    local function conf_of(entity, quality, fx)
+        return { type = "crafting-machine", entity = entity, quality = quality, module_effects = fx,
+            recipe = recipe, recipe_quality = quality }
+    end
+    local function fx_of(entity, module)
+        local fx = {}
+        local slots = entity.module_inventory_size or 0
+        if (module and slots > 0 and module_allowed(module, entity.allowed_effects, entity.allowed_module_categories)
+                and module_allowed(module, recipe.allowed_effects, recipe.allowed_module_categories)) then
+            fx.modules = { { module = module, quality = normal, count = slots } }
+        end
+        local turd = setup.turd[entity.name]
+        if (turd and setup.beacon) then
+            fx.beacons = { { beacon = setup.beacon, quality = normal, count = 1,
+                per_beacon_modules = { { module = turd, quality = normal, count = 1 } } } }
+        end
+        return fx
+    end
+    local main_summed = building_output(ctx, conf_of(p.entity, p.quality, p.module_effects or {}))
+    local rate0 = main_summed and main_rate(main_summed, recipe) or 0
+    if (rate0 <= 0) then
+        return {}
+    end
+    local target = p.x * rate0
+    local function entry(entity, quality, fx)
+        local summed, hassle = building_output(ctx, conf_of(entity, quality, fx))
+        local rate = summed and main_rate(summed, recipe) or 0
+        if (rate <= 0) then
+            return nil
+        end
+        local mods = {}
+        for _, m in ipairs(fx.modules or {}) do
+            mods[#mods + 1] = { module = m.module, count = m.count }
+        end
+        local count = target / rate
+        return { entity = entity, modules = mods, count = count, hassle = count * hassle,
+            fueled = (entity.burner_prototype or entity.fluid_energy_source_prototype) and true or false }
+    end
+    local list = {}
+    local main_module = p.module_effects and p.module_effects.modules and p.module_effects.modules[1]
+    for _, ei in ipairs(crafters_of(ctx.entities, ctx.by_cat, recipe)) do
+        local e = ctx.entities[ei]
+        local a
+        if (e.entity == p.entity) then
+            a = entry(p.entity, p.quality, p.module_effects or {})
+            if (a) then
+                a.count, a.main = p.x, true
+            end
+        else
+            a = entry(e.entity, e.quality or normal, fx_of(e.entity, main_module and main_module.module))
+        end
+        list[#list + 1] = a
+    end
+    table.sort(list, function(a, b)
+        if (a.fueled ~= b.fueled) then return not a.fueled end
+        if (math.abs(a.hassle - b.hassle) > 1e-9) then return a.hassle < b.hassle end
+        return a.entity.name < b.entity.name
+    end)
+    -- no modules: the recommended building full of the best productivity module that fits
+    if (not main_module) then
+        local best, bp = nil, 0
+        for _, mods in pairs(setup.by_cat) do
+            for _, m in ipairs(mods) do
+                local pr = (m.module_effects or {}).productivity or 0
+                if (pr > bp and fx_of(p.entity, m).modules) then
+                    best, bp = m, pr
+                end
+            end
+        end
+        if (best) then
+            local a = entry(p.entity, p.quality, fx_of(p.entity, best))
+            if (a) then
+                a.prod = true
+                table.insert(list, 1, a)
+            end
+        end
+    end
+    return list
+end
+
 ---@class BCE.Project
+---@field alternatives BCE.Alternative[]? other buildings for it (project_alternatives)
 ---@field recipe LuaRecipePrototype
 ---@field entity LuaEntityPrototype
 ---@field module_effects Rates.Configuration.ModuleEffects? what its new buildings get
@@ -2535,6 +2673,16 @@ function model.whatif_finish(job, built, scan, result)
         list[#list + 1] = { recipe = c.recipe, entity = c.entity, quality = c.quality, module_effects = c.module_effects,
             x = r.x, saved = r.saved, drent = r.drent,
             diff = r.diff, downs = downs, ups = ups }
+    end
+    -- the building types (looked through again when the candidates were kept from an earlier run)
+    local ctx = job.ctx
+    if (not ctx and #list > 0 and job.force and job.force.valid and job.surface and job.surface.valid) then
+        ctx = candidates_start(scan, built, job.force, job.surface)
+    end
+    if (ctx) then
+        for _, p in ipairs(list) do
+            p.alternatives = project_alternatives(ctx, p)
+        end
     end
     local n, h = 0, 0
     for ri, x in pairs(result.row_extra) do

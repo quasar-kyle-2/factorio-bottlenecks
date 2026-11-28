@@ -19,6 +19,11 @@ Date: 2026-11-26
       TURD upgrade you chose for it, as YAFC-CE does. Farm modules get much harder to breed with
       each tier, so it is the best one you can make up to the highest tier of that kind in any
       of your buildings (the first tier for a kind you use nowhere)
+    - Project recommendations: the tooltip of a project's building and of how many to build lists
+      every building type you can build that can make its recipe (up to 10), with how many of each
+      would make as much, same modules: ones that don't burn fuel first, then least build cost. A
+      project without modules also shows its building with your best productivity module in
+      every slot
     - Items: a short item better handled by one of those projects gets a red "!", its tooltip
       naming the project
     - Item report: an "add" column in Goes to and Made by shows the new buildings the plan adds to
