@@ -1892,7 +1892,8 @@ end
 --
 -- A project: a recipe you don't use for your targets yet, built fresh (no modules) in a type of
 -- building you can build. Once the plan is solved (and shown), every unlocked recipe in every building
--- type that can make it is a candidate (spread over ticks). The plan prices every item in hassle;
+-- type that can make it is a candidate (spread over ticks), except in a type another one outclasses
+-- (outclasses: an MK01 where you can build the MK03). The plan prices every item in hassle;
 -- at those prices the most promising candidates are screened (model.screen), added to the solved
 -- model as locked columns (lp.extend), and each is tried alone on a copy of it: how much hassle it
 -- saves at your speeds, net of its own buildings, and how the running cost changes.
@@ -1917,18 +1918,13 @@ local CALLS_PER_WORK = 1 / 1250
 ---@field hassle number hassle of one new building (building_cost)
 ---@field rent number running cost of one building per second
 
-local function can_craft(entity, recipe)
-    local cats = entity.crafting_categories or {}
-    local ok = false
-    for _, c in ipairs(recipe.categories or { recipe.category }) do
-        if (cats[c]) then
-            ok = true
-            break
-        end
-    end
-    if (not ok) then
-        return false
-    end
+--- The building types (indices into entities) that can make a recipe: one of its categories,
+--- enough fluid boxes, and room for its ingredients. by_cat: category -> indices (candidates_start).
+---@param entities { nfb: integer, max_ing: integer? }[]
+---@param by_cat table<string, integer[]>
+---@param recipe LuaRecipePrototype
+---@return integer[] ascending
+local function crafters_of(entities, by_cat, recipe)
     local nf, ni = 0, 0
     for _, ing in ipairs(recipe.ingredients) do
         if (ing.type == "fluid") then
@@ -1942,11 +1938,18 @@ local function can_craft(entity, recipe)
             nf = nf + 1
         end
     end
-    if (nf > #entity.fluidbox_prototypes) then
-        return false
+    local list, seen = {}, {}
+    for _, c in ipairs(recipe.categories or { recipe.category }) do
+        for _, ei in ipairs(by_cat[c] or {}) do
+            local e = entities[ei]
+            if (not seen[ei] and nf <= e.nfb and not (e.max_ing and ni > e.max_ing)) then
+                seen[ei] = true
+                list[#list + 1] = ei
+            end
+        end
     end
-    local max = entity.ingredient_count
-    return not (max and ni > max)
+    table.sort(list)
+    return list
 end
 
 --- Whether the plan could feed it: every ingredient it needs is counted in the plan, or unlimited.
@@ -1961,6 +1964,59 @@ local function plan_can_feed(amounts, built)
         end
     end
     return true
+end
+
+--- What decides whether one building type beats another at any recipe both can make (see
+--- outclasses), or nil when it can't be compared without working the recipe out: a rocket silo
+--- (Py's mega-farms), or a base effect other than productivity.
+---@param e { entity: LuaEntityPrototype, quality: LuaQualityPrototype? }
+---@return { speed: number, prod: number, kind: string, fixed: number, energy: number }?
+local function crafter_stats(e)
+    local proto = e.entity
+    if (proto.type == "rocket-silo") then
+        return nil
+    end
+    local ok, st = pcall(function()
+        local prod = 0
+        local base = proto.effect_receiver and proto.effect_receiver.base_effect
+        for k, v in pairs(base or {}) do
+            if (k == "productivity") then
+                prod = v
+            elseif (v ~= 0) then
+                return nil
+            end
+        end
+        local kind = proto.electric_energy_source_prototype and "electric"
+            or proto.burner_prototype and "burner"
+            or proto.heat_energy_source_prototype and "heat"
+            or proto.fluid_energy_source_prototype and "fluid"
+            or "void"
+        -- the parts of build cost that come with the building, whatever it makes
+        local width, links, _, power = hassle_parts({ conf = { type = "crafting-machine", entity = proto, quality = e.quality }, amounts = {} })
+        return { speed = proto.get_crafting_speed(e.quality), prod = prod, kind = kind, fixed = width + links + power,
+            energy = proto.get_max_energy_usage(e.quality) }
+    end)
+    if (not ok or not st or not (st.speed > 0)) then
+        return nil
+    end
+    return st
+end
+
+--- Whether building a (stats sa) is at least as good as b at every recipe both can make, so b
+--- needn't be tried: as fast, as productive, the same kind of energy, no more build cost per
+--- unit made (its own part; the recipe's links and lanes then cost no more either), and no more
+--- fuel or heat per unit made. Electricity per unit made counts through build cost only. Equal
+--- buildings: the first one wins.
+local function outclasses(sa, sb, a_first)
+    if (not sa or not sb or sa.kind ~= sb.kind or sa.speed < sb.speed or sa.prod < sb.prod) then
+        return false
+    end
+    local fa, fb = sa.fixed / sa.speed, sb.fixed / sb.speed
+    local ea, eb = sa.energy / sa.speed, sb.energy / sb.speed
+    if (fa > fb or (sa.kind ~= "electric" and ea > eb)) then
+        return false
+    end
+    return a_first or sa.speed > sb.speed or sa.prod > sb.prod or fa < fb or (sa.kind ~= "electric" and ea < eb)
 end
 
 --- Starts the search for candidates: what to try, nothing tried yet.
@@ -1996,7 +2052,18 @@ local function candidates_start(scan, built, force, surface)
     end
     table.sort(recipes, function(a, b) return a.name < b.name end)
     table.sort(entities, function(a, b) return a.entity.name < b.entity.name end)
-    return { force = force, surface = surface, lane = scan.lane_rate, entities = entities, recipes = recipes, ri = 1, ei = 1,
+    -- what crafters_of needs, read once (each read of a prototype goes through the game)
+    local by_cat = {}
+    for ei, e in ipairs(entities) do
+        e.stats = crafter_stats(e)
+        e.nfb = #e.entity.fluidbox_prototypes
+        e.max_ing = e.entity.ingredient_count
+        for c, _ in pairs(e.entity.crafting_categories or {}) do
+            by_cat[c] = by_cat[c] or {}
+            table.insert(by_cat[c], ei)
+        end
+    end
+    return { force = force, surface = surface, lane = scan.lane_rate, entities = entities, by_cat = by_cat, recipes = recipes, ri = 1,
         list = {}, sig = sig }
 end
 
@@ -2010,8 +2077,28 @@ local function candidates_step(cjob, built, budget)
             return false
         end
         local proto = recipes[cjob.ri]
-        local e = entities[cjob.ei]
-        if (e and can_craft(e.entity, proto)) then
+        if (not cjob.keep) then
+            -- the building types that can make it, less those another one outclasses
+            local can = crafters_of(entities, cjob.by_cat, proto)
+            local keep = {}
+            for _, i in ipairs(can) do
+                local beaten = false
+                for _, j in ipairs(can) do
+                    if (j ~= i and outclasses(entities[j].stats, entities[i].stats, j < i)) then
+                        beaten = true
+                        break
+                    end
+                end
+                if (not beaten) then
+                    keep[#keep + 1] = i
+                end
+            end
+            cjob.keep, cjob.ki = keep, 1
+            left = left - 0.02
+        end
+        local ei = cjob.keep[cjob.ki]
+        if (ei) then
+            local e = entities[ei]
             left = left - 1
             local cconf = { type = "crafting-machine", entity = e.entity, quality = e.quality,
                 module_effects = {}, recipe = proto, recipe_quality = e.quality }
@@ -2025,12 +2112,9 @@ local function candidates_step(cjob, built, budget)
                         hassle = building_cost({ conf = cconf, amounts = summed }, cjob.lane), rent = running_cost(raw) }
                 end
             end
+            cjob.ki = cjob.ki + 1
         else
-            left = left - 0.02
-        end
-        cjob.ei = cjob.ei + 1
-        if (cjob.ei > #entities) then
-            cjob.ei = 1
+            cjob.keep = nil
             cjob.ri = cjob.ri + 1
         end
     end
