@@ -13,7 +13,7 @@ Date: 2026-11-26
       report's Productivity section waits while they are worked out. A building type another one
       outclasses for a recipe (an MK01 where you can build the MK03: as fast, no more build cost or
       fuel per item made) isn't tried for it, and looking through the recipes takes under a second
-      on a large Pyanodon's base instead of about 5
+      on a large Pyanodon's base instead of about 5, in one go
     - Items: a short item better handled by one of those projects gets a red "!", its tooltip
       naming the project
     - Item report: an "add" column in Goes to and Made by shows the new buildings the plan adds to
@@ -32,6 +32,8 @@ Date: 2026-11-26
       could build, unless you've built a type of building you didn't have or started or stopped
       using a recipe (on a large Pyanodon's base, about 4 seconds sooner)
   Changes:
+    - The scan is faster: the beacons on each building are found in one pass over the surface
+      instead of a search per building (on a large Pyanodon's base, about 6 seconds instead of 10)
     - The analysis pauses while the window is closed and carries on when you open it again,
       instead of slowing the game down in the background
     - Extra buildings are planned by build cost: one more building of a group you have costs less than

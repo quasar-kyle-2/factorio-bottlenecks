@@ -2534,8 +2534,7 @@ render_projects = function(s)
     if (not pr) then
         local job = s.proj_job
         if (job and job.phase == "cands") then
-            flib_gui.add(holder, { type = "label", style_mods = grey, caption = { "gui.bottleneck-calc-extreme-projects-looking",
-                tostring(math.floor(100 * (model.candidates_progress(job) or 1))) } })
+            flib_gui.add(holder, { type = "label", style_mods = grey, caption = { "gui.bottleneck-calc-extreme-projects-looking" } })
         elseif (job) then
             flib_gui.add(holder, { type = "label", style_mods = grey, caption = { "gui.bottleneck-calc-extreme-projects-trying",
                 tostring(math.min(job.k, #job.tests)), tostring(#job.tests) } })

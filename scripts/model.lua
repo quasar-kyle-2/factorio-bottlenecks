@@ -4,9 +4,13 @@
 
 local api = require("__sw-rates-lib__.api-usage")
 local analyzer = require("__sw-rates-lib__.scripts.flow-analyzer")
+local beacons = require("beacons")
 local lp = require("lp")
 
 local model = {}
+
+--- Beacons from one pass over the surface instead of sw-rates-lib's searches per building.
+model.BATCH_BEACONS = true
 
 model.building_types = {
     "accumulator",
@@ -651,46 +655,54 @@ function model.scan(surface, force, target_ids, use_analyzer)
 
     local farm_drill = farm_drills(list, surface, force)
     local target_entities, target_without_conf = 0, 0
-    for _, entity in ipairs(list) do
-        local is_target = target_ids[entity.unit_number] == true
-        if (is_target) then
-            target_entities = target_entities + 1
-        end
-        local inputs = ctx and analyzer.get_entity_inputs(ctx, entity) or nil
-        local conf = api.configuration.get_from_entity(entity, { use_ghosts = true, analyzer_inputs = inputs })
-        if (conf and conf.type == "mining-drill" and not conf.resource and farm_drill[entity.unit_number]) then
-            conf.resource = farm_drill[entity.unit_number]
-        end
-        if (conf) then
-            if (conf.type == "meta" and #conf.children > 1 and not is_target) then
-                local meta_id = api.configuration.get_id(conf)
-                for _, child in ipairs(conf.children) do
-                    local row = get_row(api.configuration.get_id(child), child, false)
-                    row.count_groups = row.count_groups or {}
-                    row.count_groups[meta_id] = (row.count_groups[meta_id] or 0) + 1
+    local function read_all()
+        for _, entity in ipairs(list) do
+            local is_target = target_ids[entity.unit_number] == true
+            if (is_target) then
+                target_entities = target_entities + 1
+            end
+            local inputs = ctx and analyzer.get_entity_inputs(ctx, entity) or nil
+            local conf = api.configuration.get_from_entity(entity, { use_ghosts = true, analyzer_inputs = inputs })
+            if (conf and conf.type == "mining-drill" and not conf.resource and farm_drill[entity.unit_number]) then
+                conf.resource = farm_drill[entity.unit_number]
+            end
+            if (conf) then
+                if (conf.type == "meta" and #conf.children > 1 and not is_target) then
+                    local meta_id = api.configuration.get_id(conf)
+                    for _, child in ipairs(conf.children) do
+                        local row = get_row(api.configuration.get_id(child), child, false)
+                        row.count_groups = row.count_groups or {}
+                        row.count_groups[meta_id] = (row.count_groups[meta_id] or 0) + 1
+                        row.entity_ids[#row.entity_ids + 1] = entity.unit_number
+                        row.entities[#row.entities + 1] = entity
+                    end
+                else
+                    local key = api.configuration.get_id(conf)
+                    if (is_target) then
+                        key = "target|" .. key
+                    end
+                    local cargo, cargo_key = nil, ""
+                    if (conf.type == "crafting-machine" and not (conf.recipe and farm_recipes()[conf.recipe.name])) then
+                        cargo, cargo_key = silo_cargo(entity)
+                    end
+                    if (cargo) then
+                        key = key .. "|cargo=" .. cargo_key
+                    end
+                    local row = get_row(key, conf, is_target, cargo)
+                    row.count_max = row.count_max + 1
                     row.entity_ids[#row.entity_ids + 1] = entity.unit_number
                     row.entities[#row.entities + 1] = entity
                 end
-            else
-                local key = api.configuration.get_id(conf)
-                if (is_target) then
-                    key = "target|" .. key
-                end
-                local cargo, cargo_key = nil, ""
-                if (conf.type == "crafting-machine" and not (conf.recipe and farm_recipes()[conf.recipe.name])) then
-                    cargo, cargo_key = silo_cargo(entity)
-                end
-                if (cargo) then
-                    key = key .. "|cargo=" .. cargo_key
-                end
-                local row = get_row(key, conf, is_target, cargo)
-                row.count_max = row.count_max + 1
-                row.entity_ids[#row.entity_ids + 1] = entity.unit_number
-                row.entities[#row.entities + 1] = entity
+            elseif (is_target) then
+                target_without_conf = target_without_conf + 1
             end
-        elseif (is_target) then
-            target_without_conf = target_without_conf + 1
         end
+    end
+    -- the beacons on each building from one pass over the surface (scripts/beacons.lua)
+    if (model.BATCH_BEACONS) then
+        beacons.with_index(surface, read_all)
+    else
+        read_all()
     end
 
     ---@type BCE.Scan
@@ -1905,10 +1917,6 @@ model.TEST_PROJECTS = 40
 model.SHOW_PROJECTS = 10
 --- At most this many screened candidates make the same main product.
 local PER_PRODUCT = 3
---- Production calculations per unit of solver work, while looking for candidates: about as long
---- as the solver takes (0.2 ms per calculation, 0.18 ms per 1000 work).
-local CALLS_PER_WORK = 1 / 1250
-
 ---@class BCE.Candidate
 ---@field n integer its index in the list of candidates
 ---@field recipe LuaRecipePrototype
@@ -2063,62 +2071,43 @@ local function candidates_start(scan, built, force, surface)
             table.insert(by_cat[c], ei)
         end
     end
-    return { force = force, surface = surface, lane = scan.lane_rate, entities = entities, by_cat = by_cat, recipes = recipes, ri = 1,
-        list = {}, sig = sig }
+    return { force = force, surface = surface, lane = scan.lane_rate, entities = entities, by_cat = by_cat, recipes = recipes,
+        sig = sig }
 end
 
---- Tries recipe × building pairs until about `budget` production calculations are done.
----@return boolean finished
-local function candidates_step(cjob, built, budget)
-    local entities, recipes = cjob.entities, cjob.recipes
-    local left = budget
-    while (cjob.ri <= #recipes) do
-        if (left <= 0) then
-            return false
-        end
-        local proto = recipes[cjob.ri]
-        if (not cjob.keep) then
-            -- the building types that can make it, less those another one outclasses
-            local can = crafters_of(entities, cjob.by_cat, proto)
-            local keep = {}
-            for _, i in ipairs(can) do
-                local beaten = false
-                for _, j in ipairs(can) do
-                    if (j ~= i and outclasses(entities[j].stats, entities[i].stats, j < i)) then
-                        beaten = true
-                        break
+--- Tries every recipe × building pair (under a second on a large Py base, so in one tick).
+---@return BCE.Candidate[]
+local function candidates_find(cjob, built)
+    local entities, list = cjob.entities, {}
+    for _, proto in ipairs(cjob.recipes) do
+        -- the building types that can make it, less those another one outclasses
+        local can = crafters_of(entities, cjob.by_cat, proto)
+        for _, i in ipairs(can) do
+            local beaten = false
+            for _, j in ipairs(can) do
+                if (j ~= i and outclasses(entities[j].stats, entities[i].stats, j < i)) then
+                    beaten = true
+                    break
+                end
+            end
+            if (not beaten) then
+                local e = entities[i]
+                local cconf = { type = "crafting-machine", entity = e.entity, quality = e.quality,
+                    module_effects = {}, recipe = proto, recipe_quality = e.quality }
+                local ok, raw = pcall(api.configuration.get_production, cconf,
+                    { force = cjob.force, surface = cjob.surface, use_pollution = false })
+                if (ok and raw) then
+                    raw = farm_amounts(cconf, raw)
+                    local summed = sum_amounts(raw)
+                    if (plan_can_feed(summed, built)) then
+                        list[#list + 1] = { n = #list + 1, recipe = proto, entity = e.entity, quality = e.quality, amounts = summed,
+                            hassle = building_cost({ conf = cconf, amounts = summed }, cjob.lane), rent = running_cost(raw) }
                     end
                 end
-                if (not beaten) then
-                    keep[#keep + 1] = i
-                end
             end
-            cjob.keep, cjob.ki = keep, 1
-            left = left - 0.02
-        end
-        local ei = cjob.keep[cjob.ki]
-        if (ei) then
-            local e = entities[ei]
-            left = left - 1
-            local cconf = { type = "crafting-machine", entity = e.entity, quality = e.quality,
-                module_effects = {}, recipe = proto, recipe_quality = e.quality }
-            local ok, raw = pcall(api.configuration.get_production, cconf,
-                { force = cjob.force, surface = cjob.surface, use_pollution = false })
-            if (ok and raw) then
-                raw = farm_amounts(cconf, raw)
-                local summed = sum_amounts(raw)
-                if (plan_can_feed(summed, built)) then
-                    cjob.list[#cjob.list + 1] = { n = #cjob.list + 1, recipe = proto, entity = e.entity, quality = e.quality, amounts = summed,
-                        hassle = building_cost({ conf = cconf, amounts = summed }, cjob.lane), rent = running_cost(raw) }
-                end
-            end
-            cjob.ki = cjob.ki + 1
-        else
-            cjob.keep = nil
-            cjob.ri = cjob.ri + 1
         end
     end
-    return true
+    return list
 end
 
 --- What one more unit per second of each item saves in the solved plan, in hassle.
@@ -2204,14 +2193,6 @@ function model.whatif_start(built, scan, force, surface)
     return job
 end
 
---- 0..1 through the search for candidates, or nil once it is done.
-function model.candidates_progress(job)
-    if (job.phase ~= "cands" or not job.cjob) then
-        return nil
-    end
-    return (job.cjob.ri - 1) / math.max(1, #job.cjob.recipes)
-end
-
 --- The screened candidates as columns of the solved model (each once), and its state to compare with.
 local function whatif_prepare(job, built, scan)
     local rows, L = scan.rows, built.lp
@@ -2276,14 +2257,12 @@ end
 ---@return boolean finished
 function model.whatif_step(job, built, scan, budget)
     if (job.phase == "cands") then
+        -- the whole search in this tick (the pane said "Looking for projects to try..." since the last)
         if (job.cjob) then
-            if (not candidates_step(job.cjob, built, math.max(1, budget * CALLS_PER_WORK))) then
-                return false
-            end
-            built.cand_list, built.cand_sig = job.cjob.list, job.cjob.sig
+            built.cand_list, built.cand_sig = candidates_find(job.cjob, built), job.cjob.sig
             job.cjob = nil
         end
-        -- the columns and a pass over the plan: about as long as a tick of the solver
+        -- the columns and a pass over the plan
         whatif_prepare(job, built, scan)
         return false
     end
