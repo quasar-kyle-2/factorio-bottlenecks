@@ -2576,13 +2576,18 @@ render_projects = function(s)
     local rows = s.scan and s.scan.rows or {}
     for k, p in ipairs(pr.list) do
         local quality = p.quality or prototypes.quality.normal
-        local conf = { type = "crafting-machine", entity = p.entity, quality = quality, module_effects = {},
+        local conf = { type = "crafting-machine", entity = p.entity, quality = quality, module_effects = p.module_effects or {},
             recipe = p.recipe, recipe_quality = quality }
         local icons = { type = "flow", style = "packed_horizontal_flow", style_mods = { vertical_align = "center" },
             { type = "label", caption = tostring(k), style_mods = { font_color = color_grey, width = 20 } },
             create_node_icon(api.configuration.gui_recipe(conf), nil, recipe_pipette(conf)),
             create_node_icon(api.configuration.gui_entity(conf), nil, { type = "entity", name = p.entity.name }),
         }
+        -- the modules it was tried with (a Pyanodon's farm's own): the hidden TURD beacon fills itself
+        for _, m in ipairs(conf.module_effects.modules or {}) do
+            icons[#icons + 1] = create_node_icon(api.node.gui_default(api.node.create.item(m.module, m.quality)),
+                tostring(m.count), { type = "item", name = m.module.name })
+        end
         local rent
         if (p.drent < -1e-6 and max_rent > 0) then
             rent = bar(-p.drent / max_rent, { "gui.bottleneck-calc-extreme-projects-rent-tooltip", round_cost(-p.drent) })

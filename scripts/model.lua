@@ -1366,11 +1366,20 @@ local crafter_types = { ["assembling-machine"] = true, ["furnace"] = true, ["roc
 ---@return { entity: LuaEntityPrototype, quality: LuaQualityPrototype? }[] entities
 ---@return table<string, true> used recipe names
 ---@return string sig
+---@return table<string, integer> in_use module category -> highest tier in any building (new_building_modules)
 local function candidate_inputs(scan, kept, modes)
     local rows = scan.rows
-    local entities, seen = {}, {}
+    local entities, seen, in_use = {}, {}, {}
     for _, row in ipairs(rows) do
         local conf = row.conf
+        for _, ch in ipairs(conf and (conf.type == "meta" and conf.children or { conf }) or {}) do
+            for _, m in ipairs(ch.module_effects and ch.module_effects.modules or {}) do
+                local cat, tier = m.module.category, m.module.tier or 1
+                if (cat and tier > (in_use[cat] or 0)) then
+                    in_use[cat] = tier
+                end
+            end
+        end
         if (conf and conf.type == "meta" and conf.children and conf.children[1]) then
             conf = conf.children[1]
         end
@@ -1407,11 +1416,14 @@ local function candidate_inputs(scan, kept, modes)
             names[#names + 1] = "i:" .. id
         end
     end
+    for cat, tier in pairs(in_use) do
+        names[#names + 1] = "m:" .. cat .. "=" .. tier
+    end
     table.sort(names)
     for _, s in ipairs(names) do
         parts[#parts + 1] = s
     end
-    return entities, used, table.concat(parts, "|")
+    return entities, used, table.concat(parts, "|"), in_use
 end
 
 --- Continues a solved model (built) for a new scan of the same factory: see "Warm Refresh".
@@ -1902,17 +1914,19 @@ end
 -- ---------------------------------------------------------------------------
 -- Projects
 --
--- A project: a recipe you don't use for your targets yet, built fresh (no modules) in a type of
--- building you can build. Once the plan is solved (and shown), every unlocked recipe in every building
--- type that can make it is a candidate (spread over ticks), except in a type another one outclasses
--- (outclasses: an MK01 where you can build the MK03). The plan prices every item in hassle;
--- at those prices the most promising candidates are screened (model.screen), added to the solved
--- model as locked columns (lp.extend), and each is tried alone on a copy of it: how much hassle it
--- saves at your speeds, net of its own buildings, and how the running cost changes.
+-- A project: a recipe you don't use for your targets yet, built fresh in a type of building you
+-- can build, without modules unless it is a Pyanodon's farm (see "Modules of a new building").
+-- Once the plan is solved (and shown), every unlocked recipe in every building type that can
+-- make it is a candidate, except in a type another one outclasses (outclasses: an MK01 where you
+-- can build the MK03). The plan prices every item in hassle; at those prices the most promising
+-- candidates are screened (model.screen), added to the solved model as locked columns
+-- (lp.extend), and each is tried alone on a copy of it: how much hassle it saves at your speeds,
+-- net of its own buildings, and how the running cost changes.
 
---- Candidates tried as what-ifs. The top 10 by hassle saved were within the first 37 screened
---- on a large Py base (2026-11-25): screening by price misses part of what a project changes.
-model.TEST_PROJECTS = 40
+--- Candidates tried as what-ifs. With the shortage-capped screen (model.screen), the real top 10
+--- ranked at worst 41st on a large Py base (2026-11-28, Productivity module 3 target at 100%, 75%
+--- and 50%); with the old per-building screen, at worst 58th.
+model.TEST_PROJECTS = 50
 --- Projects shown.
 model.SHOW_PROJECTS = 10
 --- At most this many screened candidates make the same main product.
@@ -1922,6 +1936,7 @@ local PER_PRODUCT = 3
 ---@field recipe LuaRecipePrototype
 ---@field entity LuaEntityPrototype
 ---@field quality LuaQualityPrototype
+---@field module_effects Rates.Configuration.ModuleEffects what a new building gets (new_building_modules)
 ---@field amounts { id: string, node: Rates.Node, amount: number }[] per building
 ---@field hassle number hassle of one new building (building_cost)
 ---@field rent number running cost of one building per second
@@ -1974,14 +1989,162 @@ local function plan_can_feed(amounts, built)
     return true
 end
 
+-- Modules of a new building. Pyanodon's farms and creature buildings take only their own module
+-- category (tuuphra plantations take tuuphra) and are built with -100% speed (floor -99.99%):
+-- empty, they barely run, so as projects they would never come up. Like YAFC-CE does in its cost
+-- analysis (Yafc-CE/yafc-ce#747): a building that takes exactly one module category gets every
+-- slot filled with one module of it (normal quality), and any building gets the TURD module
+-- Pyanodon's script puts in a hidden beacon on it once that upgrade is chosen. Everything else
+-- stays without modules. The modules themselves cost nothing here (a one-time cost, like the
+-- building's own ingredients).
+-- Which module: farm modules get far more expensive to breed with each tier, and players stop at
+-- a tier of their own per kind. YAFC counts a module only once it is unlocked at the player's
+-- milestones (yafc-ce#742; a fixed tier cap was rejected). This mod has no milestones, but the
+-- factory shows where the player stopped: the best module the force can make up to the highest
+-- tier of that category in any of its buildings (then the fastest), tier 1 for a category it
+-- uses nowhere (a new farm line starts there: higher tiers are bred from it).
+
+--- Every visible module and the recipes that make it, by category. Prototype data, worked out
+--- once. Hidden modules (Pyanodon's TURD modules) are left out: they only go in hidden beacons.
+local module_list = nil ---@type table<string, { module: LuaItemPrototype, recipes: string[] }[]>?
+
+local good_when_positive = { speed = true, productivity = true, quality = true }
+
+--- Whether a module goes in: every effect it gives is allowed, and its category is.
+---@param m LuaItemPrototype
+---@param allowed table<string, boolean>?
+---@param categories table<string, boolean>?
+local function module_allowed(m, allowed, categories)
+    if (categories and not categories[m.category]) then
+        return false
+    end
+    if (allowed) then
+        for name, value in pairs(m.module_effects or {}) do
+            local good = good_when_positive[name] and value > 0 or (not good_when_positive[name] and value < 0)
+            if (good and not allowed[name]) then
+                return false
+            end
+        end
+    end
+    return true
+end
+
+--- What new buildings get, for one search: the modules the force can make by category, the
+--- highest tier of each category in use, and the TURD module of each building type with a TURD
+--- upgrade chosen.
+---@param force LuaForce
+---@param in_use table<string, integer> category -> highest tier in any building (candidate_inputs)
+---@return { by_cat: table<string, LuaItemPrototype[]>, in_use: table<string, integer>, turd: table<string, LuaItemPrototype>, beacon: LuaEntityPrototype? }
+local function module_setup(force, in_use)
+    if (not module_list) then
+        module_list = {}
+        for name, m in pairs(prototypes.get_item_filtered({ { filter = "type", type = "module" } })) do
+            if (not m.hidden and m.category) then
+                local recipes = {}
+                for rname, _ in pairs(prototypes.get_recipe_filtered({ { filter = "has-product-item",
+                        elem_filters = { { filter = "name", name = name } } } })) do
+                    recipes[#recipes + 1] = rname
+                end
+                module_list[m.category] = module_list[m.category] or {}
+                table.insert(module_list[m.category], { module = m, recipes = recipes })
+            end
+        end
+        for _, list in pairs(module_list) do
+            table.sort(list, function(x, y) return x.module.name < y.module.name end)
+        end
+    end
+    local by_cat = {}
+    for cat, list in pairs(module_list) do
+        for _, e in ipairs(list) do
+            for _, rname in ipairs(e.recipes) do
+                local r = force.recipes[rname]
+                if (r and r.enabled) then
+                    by_cat[cat] = by_cat[cat] or {}
+                    table.insert(by_cat[cat], e.module)
+                    break
+                end
+            end
+        end
+    end
+    -- Pyanodon's TURD: building type -> the module its hidden beacon gets. A farm's module has
+    -- the farm's tier on it (-mk01 when its name has none), as Pyanodon's script picks it.
+    local turd, beacon = {}, prototypes.entity["hidden-beacon-turd"]
+    if (beacon and remote.interfaces["pywiki_turd_page"] and remote.interfaces["pywiki_turd_page"].get_unlocked_modules) then
+        pcall(function()
+            for entity_name, base in pairs(remote.call("pywiki_turd_page", "get_unlocked_modules", force.index) or {}) do
+                local m = prototypes.item[base]
+                if (not m) then
+                    m = prototypes.item[base .. (entity_name:match("%-mk0[1-9]$") or "-mk01")]
+                end
+                if (m and m.type == "module") then
+                    turd[entity_name] = m
+                end
+            end
+        end)
+    end
+    return { by_cat = by_cat, in_use = in_use, turd = turd, beacon = beacon }
+end
+
+--- Whether a building type takes modules of exactly one category (Pyanodon's farms): it gets
+--- them when built new.
+---@param entity LuaEntityPrototype
+---@return string? category
+local function single_module_category(entity)
+    local receiver = entity.effect_receiver
+    if ((entity.module_inventory_size or 0) == 0 or (receiver and receiver.uses_module_effects == false)) then
+        return nil
+    end
+    local cats = entity.allowed_module_categories
+    local cat = cats and next(cats)
+    if (not cat or next(cats, cat)) then
+        return nil
+    end
+    return cat
+end
+
+--- The module effects of a new building of a project (see "Modules of a new building").
+---@param setup { by_cat: table<string, LuaItemPrototype[]>, in_use: table<string, integer>, turd: table<string, LuaItemPrototype>, beacon: LuaEntityPrototype? }
+---@param entity LuaEntityPrototype
+---@param recipe LuaRecipePrototype
+---@return Rates.Configuration.ModuleEffects
+local function new_building_modules(setup, entity, recipe)
+    local normal = prototypes.quality["normal"]
+    local fx = {}
+    local cat = single_module_category(entity)
+    if (cat) then
+        local best, cap = nil, setup.in_use[cat] or 1
+        for _, m in ipairs(setup.by_cat[cat] or {}) do
+            if ((m.tier or 1) <= cap and module_allowed(m, entity.allowed_effects, entity.allowed_module_categories)
+                    and module_allowed(m, recipe.allowed_effects, recipe.allowed_module_categories)) then
+                local t, s = m.tier or 1, (m.module_effects or {}).speed or 0
+                local bt, bs = best and (best.tier or 1), best and ((best.module_effects or {}).speed or 0)
+                if (not best or t > bt or (t == bt and s > bs)) then
+                    best = m
+                end
+            end
+        end
+        if (best) then
+            fx.modules = { { module = best, quality = normal, count = entity.module_inventory_size } }
+        end
+    end
+    local turd = setup.turd[entity.name]
+    if (turd and setup.beacon) then
+        fx.beacons = { { beacon = setup.beacon, quality = normal, count = 1,
+            per_beacon_modules = { { module = turd, quality = normal, count = 1 } } } }
+    end
+    return fx
+end
+
 --- What decides whether one building type beats another at any recipe both can make (see
 --- outclasses), or nil when it can't be compared without working the recipe out: a rocket silo
---- (Py's mega-farms), or a base effect other than productivity.
+--- (Py's mega-farms), a base effect other than productivity, or modules it gets when built new
+--- (new_building_modules).
 ---@param e { entity: LuaEntityPrototype, quality: LuaQualityPrototype? }
+---@param setup { turd: table<string, LuaItemPrototype> }
 ---@return { speed: number, prod: number, kind: string, fixed: number, energy: number }?
-local function crafter_stats(e)
+local function crafter_stats(e, setup)
     local proto = e.entity
-    if (proto.type == "rocket-silo") then
+    if (proto.type == "rocket-silo" or setup.turd[proto.name] or single_module_category(proto)) then
         return nil
     end
     local ok, st = pcall(function()
@@ -2033,7 +2196,7 @@ end
 ---@param force LuaForce
 ---@param surface LuaSurface
 local function candidates_start(scan, built, force, surface)
-    local entities, used, sig = candidate_inputs(scan, built.kept, built.modes)
+    local entities, used, sig, in_use = candidate_inputs(scan, built.kept, built.modes)
     local seen = {}
     for _, e in ipairs(entities) do
         seen[e.entity.name] = true
@@ -2062,8 +2225,9 @@ local function candidates_start(scan, built, force, surface)
     table.sort(entities, function(a, b) return a.entity.name < b.entity.name end)
     -- what crafters_of needs, read once (each read of a prototype goes through the game)
     local by_cat = {}
+    local modules = module_setup(force, in_use)
     for ei, e in ipairs(entities) do
-        e.stats = crafter_stats(e)
+        e.stats = crafter_stats(e, modules)
         e.nfb = #e.entity.fluidbox_prototypes
         e.max_ing = e.entity.ingredient_count
         for c, _ in pairs(e.entity.crafting_categories or {}) do
@@ -2072,7 +2236,7 @@ local function candidates_start(scan, built, force, surface)
         end
     end
     return { force = force, surface = surface, lane = scan.lane_rate, entities = entities, by_cat = by_cat, recipes = recipes,
-        sig = sig }
+        sig = sig, modules = modules }
 end
 
 --- Tries every recipe × building pair (under a second on a large Py base, so in one tick).
@@ -2093,14 +2257,16 @@ local function candidates_find(cjob, built)
             if (not beaten) then
                 local e = entities[i]
                 local cconf = { type = "crafting-machine", entity = e.entity, quality = e.quality,
-                    module_effects = {}, recipe = proto, recipe_quality = e.quality }
+                    module_effects = new_building_modules(cjob.modules, e.entity, proto), recipe = proto,
+                    recipe_quality = e.quality }
                 local ok, raw = pcall(api.configuration.get_production, cconf,
                     { force = cjob.force, surface = cjob.surface, use_pollution = false })
                 if (ok and raw) then
                     raw = farm_amounts(cconf, raw)
                     local summed = sum_amounts(raw)
                     if (plan_can_feed(summed, built)) then
-                        list[#list + 1] = { n = #list + 1, recipe = proto, entity = e.entity, quality = e.quality, amounts = summed,
+                        list[#list + 1] = { n = #list + 1, recipe = proto, entity = e.entity, quality = e.quality,
+                            module_effects = cconf.module_effects, amounts = summed,
                             hassle = building_cost({ conf = cconf, amounts = summed }, cjob.lane), rent = running_cost(raw) }
                     end
                 end
@@ -2123,28 +2289,50 @@ function model.prices(built)
     return price
 end
 
---- The candidates worth trying, most promising first: what they make minus what they use at the
---- plan's prices, minus their own hassle. The best building type per recipe, and only a few per
---- main product, so one cheap item doesn't take every place.
+--- The candidates worth trying, most promising first. One building of a candidate is worth what
+--- it makes minus what it uses at the plan's prices, minus its own hassle; that times how many of
+--- them it would take to replace what the plan's new buildings make of its main product (at least
+--- one). Per building alone, a fast building that relieves a small shortage outranked a slower one
+--- that could take over a large one, though the large one saves more once tried. An item whose own
+--- buildings keep up (its ingredients are short) counts one building, as before. The best building
+--- type per recipe, and only a few per main product, so one cheap item doesn't take every place.
 ---@param built table solved
 ---@param cands BCE.Candidate[]
+---@param scan BCE.Scan
 ---@return BCE.Candidate[]
-function model.screen(built, cands)
+function model.screen(built, cands, scan)
     local price = model.prices(built)
+    -- what the plan's new buildings make of each item: extra buildings x what one makes
+    local new_made = {}
+    for _, ri in ipairs(built.kept) do
+        local row = scan.rows[ri]
+        local tv = built.twin_var[ri]
+        local extra = (tv and not row.is_target) and lp.value(built.lp, tv) or 0
+        if (extra > EPS) then
+            for _, a in ipairs(row.amounts) do
+                if (a.amount > 0) then
+                    new_made[a.id] = (new_made[a.id] or 0) + extra * a.amount
+                end
+            end
+        end
+    end
     local list = {}
     for ci, c in ipairs(cands) do
-        local v, main, best = 0, nil, -1
+        local v, main, best, main_amount = 0, nil, -1, 0
         for _, am in ipairs(c.amounts) do
             local p = price[am.id]
             if (p) then
                 v = v + am.amount * p
                 if (am.amount > 0 and am.amount * p > best) then
-                    main, best = am.id, am.amount * p
+                    main, best, main_amount = am.id, am.amount * p, am.amount
                 end
             end
         end
         local score = v - c.hassle
         if (score > 1e-6) then
+            if (main and main_amount > 0) then
+                score = score * math.max(1, (new_made[main] or 0) / main_amount)
+            end
             list[#list + 1] = { ci = ci, score = score, main = main or "?" }
         end
     end
@@ -2196,7 +2384,7 @@ end
 --- The screened candidates as columns of the solved model (each once), and its state to compare with.
 local function whatif_prepare(job, built, scan)
     local rows, L = scan.rows, built.lp
-    local pool = model.screen(built, built.cand_list)
+    local pool = model.screen(built, built.cand_list, scan)
     built.cand_var = built.cand_var or {}
     local cols, costs, added = {}, {}, {}
     for _, c in ipairs(pool) do
@@ -2301,6 +2489,7 @@ end
 ---@class BCE.Project
 ---@field recipe LuaRecipePrototype
 ---@field entity LuaEntityPrototype
+---@field module_effects Rates.Configuration.ModuleEffects? what its new buildings get
 ---@field x number buildings to build
 ---@field saved number hassle saved at your speeds, net of its own buildings
 ---@field drent number change in running cost per second (negative: saved)
@@ -2338,7 +2527,8 @@ function model.whatif_finish(job, built, scan, result)
         table.sort(downs, function(a, b) return a.d < b.d end)
         table.sort(ups, function(a, b) return a.d > b.d end)
         local c = r.cand
-        list[#list + 1] = { recipe = c.recipe, entity = c.entity, quality = c.quality, x = r.x, saved = r.saved, drent = r.drent,
+        list[#list + 1] = { recipe = c.recipe, entity = c.entity, quality = c.quality, module_effects = c.module_effects,
+            x = r.x, saved = r.saved, drent = r.drent,
             diff = r.diff, downs = downs, ups = ups }
     end
     local n, h = 0, 0

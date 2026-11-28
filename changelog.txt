@@ -13,7 +13,12 @@ Date: 2026-11-26
       report's Productivity section waits while they are worked out. A building type another one
       outclasses for a recipe (an MK01 where you can build the MK03: as fast, no more build cost or
       fuel per item made) isn't tried for it, and looking through the recipes takes under a second
-      on a large Pyanodon's base instead of about 5, in one go
+      on a large Pyanodon's base instead of about 5, in one go. New buildings have no modules,
+      except one that takes only its own kind of module (Pyanodon's farms, which barely run
+      without): it gets every slot filled with a module of that kind, shown next to it, plus the
+      TURD upgrade you chose for it, as YAFC-CE does. Farm modules get much harder to breed with
+      each tier, so it is the best one you can make up to the highest tier of that kind in any
+      of your buildings (the first tier for a kind you use nowhere)
     - Items: a short item better handled by one of those projects gets a red "!", its tooltip
       naming the project
     - Item report: an "add" column in Goes to and Made by shows the new buildings the plan adds to
