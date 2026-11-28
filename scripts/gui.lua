@@ -5,7 +5,7 @@ local model = require("scripts.model")
 
 local gui = {
     events = {},
-    ---@type { rescan: fun(player: LuaPlayer), reset: fun(player: LuaPlayer), remove_targets: fun(player: LuaPlayer, unit_numbers: integer[]), restore_targets: fun(player: LuaPlayer, entities: LuaEntity[]), apply: fun(player: LuaPlayer, speeds: table<string, number>), set_speeds: fun(player: LuaPlayer, changes: table<string, number>), stop: fun(player: LuaPlayer), open_projects: fun(player: LuaPlayer), close_projects: fun(player: LuaPlayer), add_consumers: fun(player: LuaPlayer, type: string, name: string), toggle_item: fun(player: LuaPlayer, node_id: string), pick_tool: fun(player: LuaPlayer) }
+    ---@type { rescan: fun(player: LuaPlayer, cold: boolean?), reset: fun(player: LuaPlayer), remove_targets: fun(player: LuaPlayer, unit_numbers: integer[]), restore_targets: fun(player: LuaPlayer, entities: LuaEntity[]), apply: fun(player: LuaPlayer, speeds: table<string, number>), set_speeds: fun(player: LuaPlayer, changes: table<string, number>), stop: fun(player: LuaPlayer), open_projects: fun(player: LuaPlayer), close_projects: fun(player: LuaPlayer), add_consumers: fun(player: LuaPlayer, type: string, name: string), toggle_item: fun(player: LuaPlayer, node_id: string), pick_tool: fun(player: LuaPlayer) }
     callbacks = {},
 }
 
@@ -188,7 +188,8 @@ end
 
 ---@param e EventData.on_gui_click
 local function on_rescan_button_click(e)
-    gui.callbacks.rescan(game.get_player(e.player_index) --[[@as LuaPlayer]])
+    -- Ctrl+click: from scratch, never warm (undocumented: for timing cold Refreshes)
+    gui.callbacks.rescan(game.get_player(e.player_index) --[[@as LuaPlayer]], e.control)
 end
 
 ---@param e EventData.on_gui_click

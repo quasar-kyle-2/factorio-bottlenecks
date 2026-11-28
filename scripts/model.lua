@@ -2418,6 +2418,8 @@ local function whatif_prepare(job, built, scan)
         end
     end
     job.base_twin, job.base_run, job.obj0 = base_twin, base_run, objective(L)
+    -- shared by every test: each unlocks one column of this basis (lp.set_upper)
+    job.duals = lp.duals(L)
     job.phase = "test"
 end
 
@@ -2443,6 +2445,8 @@ end
 
 --- Looks for projects and tries them, until about `budget` units of solver work are done.
 ---@return boolean finished
+--- Pivots between refactorizations in a what-if fork (the main solve: lp.lua REINVERT_EVERY).
+local FORK_REINVERT = 96
 function model.whatif_step(job, built, scan, budget)
     if (job.phase == "cands") then
         -- the whole search in this tick (the pane said "Looking for projects to try..." since the last)
@@ -2464,7 +2468,8 @@ function model.whatif_step(job, built, scan, budget)
             end
             local fork = lp.fork(built.lp)
             spent = spent + fork.N
-            if (lp.set_upper(fork, test.var, 1e6)) then
+            if (lp.set_upper(fork, test.var, 1e6, job.duals)) then
+                fork.reinvert_every = FORK_REINVERT
                 job.fork = fork
             else
                 job.k = job.k + 1

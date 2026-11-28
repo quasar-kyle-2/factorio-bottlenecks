@@ -37,6 +37,8 @@ Date: 2026-11-26
       could build, unless you've built a type of building you didn't have or started or stopped
       using a recipe (on a large Pyanodon's base, about 4 seconds sooner)
   Changes:
+    - The solver picks its steps better (Devex pricing): on a large Pyanodon's base the analysis
+      takes about 60 seconds instead of 100, and trying the projects about 17 instead of 28
     - The scan is faster: the beacons on each building are found in one pass over the surface
       instead of a search per building (on a large Pyanodon's base, about 6 seconds instead of 10)
     - The analysis pauses while the window is closed and carries on when you open it again,

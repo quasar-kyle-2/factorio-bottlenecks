@@ -96,10 +96,11 @@ local function start_solve(player, from)
 end
 
 ---@param player LuaPlayer
-local function run_scan(player)
+---@param cold boolean? solve from scratch, never continuing from the last answer
+local function run_scan(player, cold)
     local s = gui.get_storage(player)
     -- the last answer, to continue from (none while a solve runs: it isn't finished)
-    local from = (not s.built and s.solved and s.scan) and { built = s.solved, scan = s.scan } or nil
+    local from = (not cold and not s.built and s.solved and s.scan) and { built = s.solved, scan = s.scan } or nil
     s.stopped = nil
     local surface = s.surface_index and game.get_surface(s.surface_index)
     if (not surface) then
