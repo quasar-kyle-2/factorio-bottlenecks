@@ -5,7 +5,7 @@
   "title": "Bottleneck Calculator Extreme",
   "author": "Kyle",
   "homepage": "https://github.com/quasar-kyle-2/factorio-bottlenecks",
-  "description": "Select your labs (or any buildings) and set how fast each group should run. Scans the whole surface and shows, item by item, how much their supply chain needs and how much your factory can make: which items you underproduce the most, and by how much. For each item, it also shows where new productivity modules cut its demand the most. Recommends recipes you aren't using yet that would fix your shortages with less overall work than simply building more of what you have.",
+  "description": "For late-game Pyanodon's and other factories too complex to trace by hand. Finds your real shortages in potential throughput, measuring against only consumers you've selected like research labs. Suggests new recipes that would most efficiently resolve shortages.",
   "dependencies": [
     "sw-rates-lib >= 0.5.8",
     "sw-entity-tracker",
