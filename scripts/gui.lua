@@ -1177,6 +1177,10 @@ local COMPACT_SHORT_ROWS = 20
 local ITEM_NAME_WIDTH = 220
 local COLUMN_WIDTHS = { 70, 70, 80, 60 }
 
+--- How much width the compact window moves from the right column (targets, item report) to the
+--- left (items, projects): the item names get it.
+local COMPACT_SHIFT = 53
+
 --- Width of the regret mark ("!") in front of a short item's name.
 local MARK_WIDTH = 12
 
@@ -1202,7 +1206,9 @@ end
 
 ---@param e BCE.Item
 ---@param mark table? a regret mark cell (regret_mark), for short items
-local function item_icon(e, mark)
+---@param name_width number? the name's width (default ITEM_NAME_WIDTH)
+local function item_icon(e, mark, name_width)
+    name_width = name_width or ITEM_NAME_WIDTH
     local ui = api.node.gui_default(e.node)
     local data = api.gui.gui_button_and_text(ui, nil)
     local icon = create_icon_from_button(data.button)
@@ -1237,7 +1243,7 @@ local function item_icon(e, mark)
             style_mods = { vertical_align = "center" },
             icon,
             mark,
-            { type = "label", caption = data.text, style_mods = { width = ITEM_NAME_WIDTH - MARK_WIDTH } },
+            { type = "label", caption = data.text, style_mods = { width = name_width - MARK_WIDTH } },
         }
     end
     return {
@@ -1245,7 +1251,7 @@ local function item_icon(e, mark)
         style = "packed_horizontal_flow",
         style_mods = { vertical_align = "center" },
         icon,
-        { type = "label", caption = data.text, style_mods = { left_margin = 4, width = ITEM_NAME_WIDTH } },
+        { type = "label", caption = data.text, style_mods = { left_margin = 4, width = name_width } },
     }
 end
 
@@ -1310,6 +1316,7 @@ local function item_section(parent, caption, help, list, max_rows, kind, compact
         return
     end
     local columns = (kind == "used" or compact) and 2 or 5
+    local name_width = compact and ITEM_NAME_WIDTH + COMPACT_SHIFT or nil
     local function new_table()
         local tbl = parent.add({ type = "table", column_count = columns })
         tbl.style.horizontal_spacing = 12
@@ -1347,7 +1354,7 @@ local function item_section(parent, caption, help, list, max_rows, kind, compact
     local function add_row(t, e)
         if (kind == "used") then
             flib_gui.add(t, {
-                item_icon(e),
+                item_icon(e, nil, name_width),
                 { type = "label", caption = { "gui.bottleneck-calc-extreme-row-used", amount(e, e.needed) } },
             })
             return
@@ -1355,7 +1362,7 @@ local function item_section(parent, caption, help, list, max_rows, kind, compact
         local diff_caption = difference_caption(e.capacity, e.needed, function(x) return amount(e, x) end)
         local mark = kind == "short" and regret_mark(regrets and regrets[e.id]) or nil
         if (compact) then
-            flib_gui.add(t, { item_icon(e, mark), cell(diff_caption, 3) })
+            flib_gui.add(t, { item_icon(e, mark, name_width), cell(diff_caption, 3) })
             return
         end
         local shown = percent(e.coverage)
@@ -2117,7 +2124,8 @@ render_detail = function(parent, s, result)
     if (scroll and scroll.valid) then
         -- at least this wide (no report: the compact width), and as wide as the pane: a fixed
         -- width left the pane's background showing to its right when the pane was wider
-        scroll.style.minimal_width = (s.is_pinned or not d) and DETAIL_WIDTH_COMPACT or DETAIL_WIDTH
+        scroll.style.minimal_width = s.is_pinned and DETAIL_WIDTH_COMPACT - COMPACT_SHIFT
+            or (not d) and DETAIL_WIDTH_COMPACT or DETAIL_WIDTH
         scroll.style.maximal_width = 100000
         scroll.style.horizontally_stretchable = true
     end
@@ -2228,17 +2236,14 @@ render_detail = function(parent, s, result)
         flib_gui.add(parent, { type = "label", caption = { "gui.bottleneck-calc-extreme-detail-no-consumers" } })
     else
         local headers = { { "gui.bottleneck-calc-extreme-detail-col-uses" },
-            { "gui.bottleneck-calc-extreme-detail-col-runs" } }
-        if (not compact) then
-            headers[#headers + 1] = { "gui.bottleneck-calc-extreme-detail-col-new" }
-        end
-        headers[#headers + 1] = { "gui.bottleneck-calc-extreme-detail-col-for" }
+            { "gui.bottleneck-calc-extreme-detail-col-runs" }, { "gui.bottleneck-calc-extreme-detail-col-new" },
+            { "gui.bottleneck-calc-extreme-detail-col-for" } }
         if (not compact) then
             headers[#headers + 1] = { "gui.bottleneck-calc-extreme-detail-col-now" }
             headers[#headers + 1] = { "gui.bottleneck-calc-extreme-detail-col-waiting" }
         end
         local tbl = detail_table(parent, { "gui.bottleneck-calc-extreme-detail-goes-to" }, "goes-to", headers)
-        for col = 2, compact and 3 or 4 do
+        for col = 2, 4 do
             tbl.style.column_alignments[col] = "right"
         end
         for i, c in ipairs(d.consumers) do
@@ -2280,11 +2285,7 @@ render_detail = function(parent, s, result)
                 makes[#makes + 1] = button
                 shown = shown + 1
             end
-            local cells = { icons, detail_gap(uses), runs_cell(c) }
-            if (not compact) then
-                cells[#cells + 1] = new_cell(c.ri, false)
-            end
-            cells[#cells + 1] = makes
+            local cells = { icons, detail_gap(uses), runs_cell(c), new_cell(c.ri, false), makes }
             if (not compact) then
                 cells[#cells + 1] = { type = "label", caption = live_caption(c.live, true) }
                 cells[#cells + 1] = waiting_cell(c.live, items)
@@ -2302,8 +2303,9 @@ render_detail = function(parent, s, result)
         local tbl
         if (compact) then
             tbl = detail_table(parent, { "gui.bottleneck-calc-extreme-detail-made-by" }, "made-by", { { "gui.bottleneck-calc-extreme-col-difference" },
-                { "gui.bottleneck-calc-extreme-detail-col-runs" }, { "gui.bottleneck-calc-extreme-detail-col-short-inputs" } })
-            for c = 2, 3 do
+                { "gui.bottleneck-calc-extreme-detail-col-runs" }, { "gui.bottleneck-calc-extreme-detail-col-new" },
+                { "gui.bottleneck-calc-extreme-detail-col-short-inputs" } })
+            for c = 2, 4 do
                 tbl.style.column_alignments[c] = "right"
             end
         else
@@ -2356,6 +2358,7 @@ render_detail = function(parent, s, result)
                     detail_gap({ type = "label", caption = p.x and difference_caption(p.per_building * p.have, p.rate, amt) or "",
                         tooltip = not p.x and { "gui.bottleneck-calc-extreme-detail-not-for-targets-tooltip-made" } or nil }),
                     runs_cell(p),
+                    new_cell(p.ri, true),
                     short,
                 })
             else

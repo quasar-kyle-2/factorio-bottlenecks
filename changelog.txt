@@ -1,81 +1,50 @@
 ---------------------------------------------------------------------------------------------------
-Version: 1.1.2
-Date: 2026-11-26
+Version: 2.0.0
+Date: 2026-11-28
   Features:
-    - Project recommendations: a new pane lists the 10 recipes you don't use yet that would save
-      the most build cost (one-time effort) at the speeds you chose, each built fresh in a building
-      type you can build (its recipe unlocked), whether or not you have one yet: how many to build,
-      how much build cost and running cost they save (as bars, the numbers in the tooltips), and
-      which new buildings they make unnecessary; a button in the pane's title bar shows how many,
-      and which ones they need more of. They are
-      slow to work out, so only when you press "Recommend projects" in the Items pane; closing the
-      pane pauses the search, and finished recommendations stay until the next Refresh. The item
-      report's Productivity section waits while they are worked out. A building type another one
-      outclasses for a recipe (an MK01 where you can build the MK03: as fast, no more build cost or
-      fuel per item made) isn't tried for it, and looking through the recipes takes under a second
-      on a large Pyanodon's base instead of about 5, in one go. New buildings have no modules,
-      except one that takes only its own kind of module (Pyanodon's farms, which barely run
-      without): it gets every slot filled with a module of that kind, shown next to it, plus the
-      TURD upgrade you chose for it, as YAFC-CE does. Farm modules get much harder to breed with
-      each tier, so it is the best one you can make up to the highest tier of that kind in any
-      of your buildings (the first tier for a kind you use nowhere)
-    - Project recommendations: the tooltip of a project's building and of how many to build lists
-      every building type you can build that can make its recipe (up to 10), with how many of each
-      would make as much, same modules: ones that don't burn fuel first, then least build cost. A
-      project without modules also shows its building with your best productivity module in
-      every slot
-    - Items: a short item better handled by one of those projects gets a red "!", its tooltip
-      naming the project
+    - Project recommendations: press "Recommend projects" in the Items pane for the 10 recipes you
+      don't use yet that would save the most build cost (the one-time effort of fitting in new
+      buildings) at the speeds you chose. Each shows how many to build, how much build cost and
+      running cost it saves, and which new buildings it makes unnecessary; the button in the pane's
+      title bar shows the numbers, and which buildings it needs more of. Projects can use any
+      building you've unlocked, whether or not you have one yet, without modules. Buildings that
+      take only their own kind of module, like Pyanodon's farms, get every slot filled with the
+      best one of that kind you already use, plus the TURD upgrade you chose. The search slows the
+      game down on a large factory, so it pauses while the pane is closed. Alternative buildings
+      that can make the same recipe are shown in tooltips, along with how many you'd need, plus the
+      recommended building itself filled with your best productivity modules
+    - Items: a short item better handled by one of the projects gets a red "!", its tooltip naming
+      the project
     - Item report: an "add" column in Goes to and Made by shows the new buildings the plan adds to
       each group, and the summary shows how many it adds for the item
-    - Item report: a building group's tooltip lists its current effects: its modules and the
-      beacons on it
-    - Refresh is much faster after small changes: when you've added or removed buildings, changed
-      their modules or recipes, or placed ghosts, it carries on from the last answer instead of
-      working everything out again, with the same result (on a large Pyanodon's base, about 10
-      seconds instead of a minute and a half, most of it the scan). It still starts from scratch
-      after research or a change to your unlocked recipes (Pyanodon's TURD choices included), a
-      change to mods or mod settings, unlimited items or targets, when the factory needs an item it
-      didn't before, or when a few hundred building groups changed at once. If carrying on takes
-      more than a quarter of the work a fresh start took last time, it starts over. "Recommend
-      projects" after such a Refresh also skips its first step, looking through every recipe you
-      could build, unless you've built a type of building you didn't have or started or stopped
-      using a recipe (on a large Pyanodon's base, about 4 seconds sooner)
+    - Item report: a building group's tooltip lists its modules and the beacons on it
+    - Item report: in Made by, building groups left below 100% while another group making the
+      item runs past 100% get an info icon by "needed", explaining why they sit idle
   Changes:
-    - The solver picks its steps better (Devex pricing): on a large Pyanodon's base the analysis
-      takes about 60 seconds instead of 100, and trying the projects about 17 instead of 28
-    - The scan is faster: the beacons on each building are found in one pass over the surface
-      instead of a search per building (on a large Pyanodon's base, about 6 seconds instead of 10)
-    - The analysis pauses while the window is closed and carries on when you open it again,
-      instead of slowing the game down in the background
-    - Extra buildings are planned by build cost: one more building of a group you have costs less than
-      a new one, since its belts and pipes are already there
-    - Build cost counts belt lanes: an item one lane of your best belt can't carry pays half for
-      each extra lane. It also counts power: 0.05 per MW a new building draws, for the power plant
-      behind it
-    - Between plans of about the same build cost, the one with the lowest running cost wins, instead of
-      the one that uses the smallest share of each group of your buildings
-    - Steam, water at other than its default temperature and waste that recipes make are counted
+    - Refresh is much faster after small changes, like adding or removing buildings or changing
+      their modules or recipes: on a large Pyanodon's base, about 10 seconds instead of a minute
+      and a half. Bigger changes, like research, mod settings, targets or unlimited items, still
+      start from scratch
+    - The analysis is faster: on a large Pyanodon's base, about 60 seconds instead of 100
+    - The factory scan is faster: on a large Pyanodon's base, about 6 seconds instead of 10
+    - The analysis pauses while the window is closed, instead of slowing the game down in the
+      background
+    - Extra buildings are planned by build cost: one more building in a group you have costs less
+      than a new group, since its belts and pipes are already there. Build cost also counts the
+      belt lanes and the power a new building needs. Between plans of about the same build cost,
+      the one with the lowest running cost wins
+    - Steam, water at other than its default temperature, and waste that recipes make are counted
       like any other item. The "Track steam" setting is gone
     - Fuels made for one kind of building (drill heads, fuel rods) are counted as ingredients
     - Items that come from outside the factory (nexelit ore from dig sites, deliveries, what you
       hand-feed) are counted, capped at what came in during the last hour
-    - Pyanodon's mega-farms are counted for what they really do: each launch uses a replicator and
-      grows its crop on the ground, and the harvesters (or flora collectors) around the farm mine
-      it, all of them even while the crop is used up between launches. Before, mova and the other
-      mega-farm crops looked like free ore that only the harvesters standing on crop right then
-      could mine, and nothing counted what the farm itself uses. The crop on the ground shows up
-      as an item of its own, and projects can suggest mega-farm recipes
-    - Rocket launches that bring something back are counted: a rocket silo uses what its rocket
-      carries and makes what the launch returns (Pyanodon's tholins capsule brings back 500 filled
-      tholins vessels, a space dingrit its return, a satellite destabilized toxirus). Before, the
-      silo's rocket parts went nowhere and the returns looked like they came from outside. The
-      cargo is what's in the rocket, or what was in it last, while it's empty between launches
-    - Item report: in Made by, building groups left below 100% while another group making the
-      item runs past 100% get an info icon by "needed", explaining why they sit idle
   Bugfixes:
-    - While the analysis runs, the window no longer stretches to the bottom of the screen, and the
-      Targets pane lines up with the edges
+    - Pyanodon's mega-farms are counted for what they really do: each launch uses a replicator and
+      grows a crop that the harvesters (or flora collectors) around the farm mine. Before, their
+      crops looked like free ore and nothing counted what the farm itself uses
+    - Rocket launches that bring something back are counted: the silo uses what its rocket
+      carries and makes what the launch returns (like Pyanodon's tholins capsule). Before, the
+      returns looked like they came from outside the factory
 ---------------------------------------------------------------------------------------------------
 Version: 1.1.1
 Date: 2026-11-24
