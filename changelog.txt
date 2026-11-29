@@ -1,4 +1,14 @@
 ---------------------------------------------------------------------------------------------------
+Version: 2.1.0
+Date: 2026-11-29
+  Changes:
+    - Items: right-clicking an item to switch it between counted and unlimited no longer works
+      out the report straight away. The item turns yellow, and undo and apply buttons appear at
+      the top of the Items pane, so you can switch several items and wait for the report only once
+    - Either Apply button, in Targets or in Items, applies every change waiting in both panes
+    - Refresh, including the one after a mod update, throws away changes you haven't applied
+      (targets, speeds, right-clicked items) instead of keeping some of them. Only Apply puts them in
+---------------------------------------------------------------------------------------------------
 Version: 2.0.0
 Date: 2026-11-28
   Features:

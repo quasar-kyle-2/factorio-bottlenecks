@@ -5,7 +5,7 @@ local model = require("scripts.model")
 
 local gui = {
     events = {},
-    ---@type { rescan: fun(player: LuaPlayer, cold: boolean?), reset: fun(player: LuaPlayer), remove_targets: fun(player: LuaPlayer, unit_numbers: integer[]), restore_targets: fun(player: LuaPlayer, entities: LuaEntity[]), apply: fun(player: LuaPlayer, speeds: table<string, number>), set_speeds: fun(player: LuaPlayer, changes: table<string, number>), stop: fun(player: LuaPlayer), open_projects: fun(player: LuaPlayer), close_projects: fun(player: LuaPlayer), add_consumers: fun(player: LuaPlayer, type: string, name: string), toggle_item: fun(player: LuaPlayer, node_id: string), pick_tool: fun(player: LuaPlayer) }
+    ---@type { rescan: fun(player: LuaPlayer, cold: boolean?), reset: fun(player: LuaPlayer), remove_targets: fun(player: LuaPlayer, unit_numbers: integer[]), restore_targets: fun(player: LuaPlayer, entities: LuaEntity[]), apply_all: fun(player: LuaPlayer, speeds: table<string, number>, items: table<string, true>, targets: boolean), stop: fun(player: LuaPlayer), open_projects: fun(player: LuaPlayer), close_projects: fun(player: LuaPlayer), add_consumers: fun(player: LuaPlayer, type: string, name: string), pick_tool: fun(player: LuaPlayer) }
     callbacks = {},
 }
 
@@ -31,6 +31,7 @@ local main_window_name = "bottleneck-calc-extreme_wnd_main"
 ---@field jump? { ri: integer, i: integer } last building jumped to from the item report
 ---@field highlights? LuaRenderObject[] green boxes around the buildings jumped to
 ---@field overrides table<string, string>
+---@field pending_items? table<string, true> items right-clicked to switch between counted and unlimited, waiting for the Items pane's Apply
 ---@field speeds table<string, number>
 ---@field ignore_close_tick? integer
 
@@ -55,6 +56,8 @@ local main_window_name = "bottleneck-calc-extreme_wnd_main"
 ---@field pane_projects LuaGuiElement
 ---@field table_projects LuaGuiElement
 ---@field button_recommend_projects LuaGuiElement
+---@field button_items_undo LuaGuiElement
+---@field button_items_apply LuaGuiElement
 ---@field button_projects_close LuaGuiElement
 ---@field button_projects_details LuaGuiElement
 ---@field flow_right LuaGuiElement
@@ -264,8 +267,53 @@ local function on_consumers_elem_changed(e)
     end
 end
 
---- Item icons: click shows its report under the targets; right-click treats the item as
---- unlimited, or counts it again.
+--- Style and tooltip of an item icon that can be switched between counted and unlimited: grey
+--- counted, green unlimited, yellow while a switch waits for Apply.
+---@param e BCE.Item
+---@param own LocalisedString? the item's own tooltip
+---@param pending boolean? right-clicked, waiting for Apply
+---@return string style
+---@return LocalisedString tooltip
+local function item_button_look(e, own, pending)
+    local counted = e.mode == "counted"
+    local style = pending and "flib_slot_button_yellow"
+        or (counted and "flib_slot_button_default" or "flib_slot_button_green")
+    local action
+    if (pending) then
+        action = counted and "gui.bottleneck-calc-extreme-item-pending-unlimited"
+            or "gui.bottleneck-calc-extreme-item-pending-count"
+    else
+        action = counted and "gui.bottleneck-calc-extreme-item-click-unlimited"
+            or "gui.bottleneck-calc-extreme-item-click-count"
+    end
+    return style, { "", own or "", (own and "\n\n" or ""), { action },
+        "\n", { "gui.bottleneck-calc-extreme-item-right-click" } }
+end
+
+--- The item's own tooltip, as its icon gets it.
+---@param e BCE.Item
+---@return LocalisedString?
+local function item_own_tooltip(e)
+    local data = api.gui.gui_button_and_text(api.node.gui_default(e.node), nil)
+    local tip = data.button and data.button.tooltip
+    return tip ~= "" and tip or nil
+end
+
+--- Shows the Items pane's undo and Apply buttons while item switches wait, and not while solving.
+---@param s BCE.PlayerStorage
+local function update_items_apply_buttons(s)
+    local ui = s.gui
+    if (not (ui and ui.wnd_main.valid and ui.button_items_apply)) then
+        return
+    end
+    local waiting = s.pending_items ~= nil and s.built == nil
+    ui.button_items_apply.visible = waiting
+    ui.button_items_undo.visible = waiting
+end
+
+--- Item icons: click shows its report under the targets; right-click marks the item to switch
+--- between counted and unlimited, which waits for the Items pane's Apply (right-click again to
+--- take the mark off).
 ---@param e EventData.on_gui_click
 local function on_item_button_click(e)
     local node_id = e.element.tags.node_id --[[@as string?]]
@@ -273,12 +321,58 @@ local function on_item_button_click(e)
         return
     end
     local player = game.get_player(e.player_index) --[[@as LuaPlayer]]
+    local s = gui.get_storage(player)
     if (e.button == defines.mouse_button_type.left) then
         gui.show_item_detail(player, node_id)
     elseif (e.button == defines.mouse_button_type.right and e.element.tags.can_toggle
-        and not gui.get_storage(player).built) then
+        and not s.built and s.result) then
         -- not while solving (the last results stay visible while a speed change is worked out)
-        gui.callbacks.toggle_item(player, node_id)
+        local pending = s.pending_items or {}
+        pending[node_id] = (not pending[node_id]) or nil
+        s.pending_items = next(pending) and pending or nil
+        -- restyled in place: drawing the items again would scroll the list back to the top
+        for _, item in ipairs(s.result.items) do
+            if (item.id == node_id) then
+                e.element.style, e.element.tooltip = item_button_look(item, item_own_tooltip(item), pending[node_id])
+                break
+            end
+        end
+        update_items_apply_buttons(s)
+    end
+end
+
+--- Restyles the item icons in a list of elements and everything under them (after undo).
+---@param elem LuaGuiElement
+---@param by_id table<string, BCE.Item>
+local function restyle_item_icons(elem, by_id)
+    for _, child in ipairs(elem.children) do
+        local id = child.type == "sprite-button" and child.tags.can_toggle and child.tags.node_id
+        local item = id and by_id[id --[[@as string]]]
+        if (item) then
+            child.style, child.tooltip = item_button_look(item, item_own_tooltip(item), false)
+        elseif (#child.children > 0) then
+            restyle_item_icons(child, by_id)
+        end
+    end
+end
+
+--- The Items pane's undo button: take the marks off every item waiting for Apply.
+---@param e EventData.on_gui_click
+local function on_items_undo_click(e)
+    local player = game.get_player(e.player_index) ---@cast player -nil
+    local s = gui.get_storage(player)
+    local pending = s.pending_items
+    s.pending_items = nil
+    update_items_apply_buttons(s)
+    local ti = s.gui and s.gui.table_items
+    if (pending and s.result and ti and ti.valid) then
+        local by_id = {}
+        for _, item in ipairs(s.result.items) do
+            if (pending[item.id]) then
+                by_id[item.id] = item
+            end
+        end
+        restyle_item_icons(ti, by_id)
     end
 end
 
@@ -376,16 +470,9 @@ local function on_speed_changed(e)
     show_apply_button(s)
 end
 
---- Undo everything waiting for Apply: the sliders go back to the speeds worked out, and the
---- targets to the ones scanned.
----@param e EventData.on_gui_click
-local function on_undo_changes_click(e)
-    local player = game.get_player(e.player_index) ---@cast player -nil
-    local s = gui.get_storage(player)
-    if (s.built) then
-        return -- the button is hidden while solving; this is only a safeguard
-    end
-    s.pending_speeds = nil
+--- The targets back to the ones last scanned, dropping changes waiting for Apply.
+---@param s BCE.PlayerStorage
+local function restore_scanned_targets(s)
     local old = s.targets
     s.targets = {}
     for id, entity in pairs(s.scanned_targets or {}) do
@@ -396,27 +483,52 @@ local function on_undo_changes_click(e)
             s.targets[id] = ref
         end
     end
-    gui.refresh_targets(player)
 end
 
---- Work out the report for the speeds chosen on the sliders.
+--- Drop every change waiting for Apply (target changes, speeds, right-clicked items), for a
+--- Refresh. With no scan of targets yet, the targets are not changes
+--- waiting for Apply (they start the scan right away), so they stay.
+---@param s BCE.PlayerStorage
+function gui.discard_pending(s)
+    s.pending_speeds = nil
+    s.pending_items = nil
+    if (s.scanned_targets and next(s.scanned_targets)) then
+        restore_scanned_targets(s)
+    end
+end
+
+--- Undo everything waiting for Apply: the sliders go back to the speeds worked out, and the
+--- targets to the ones scanned.
 ---@param e EventData.on_gui_click
-local function on_apply_speeds_click(e)
+local function on_undo_changes_click(e)
     local player = game.get_player(e.player_index) ---@cast player -nil
     local s = gui.get_storage(player)
     if (s.built) then
         return -- the button is hidden while solving; this is only a safeguard
     end
-    local pending = s.pending_speeds
     s.pending_speeds = nil
-    update_apply_button(s)
-    if (targets_dirty(s)) then
-        -- other targets: scan again, with the new speeds
-        gui.callbacks.apply(player, pending or {})
-    elseif (pending) then
-        -- all at once: several separate calls would each start the solve over
-        gui.callbacks.set_speeds(player, pending)
+    restore_scanned_targets(s)
+    gui.refresh_targets(player)
+end
+
+--- Both Apply buttons (the targets' and the Items pane's): everything waiting goes in at once,
+--- whichever pane it was changed in: target changes, speeds and right-clicked items. Separate
+--- calls would each start the solve over.
+---@param e EventData.on_gui_click
+local function on_apply_click(e)
+    local player = game.get_player(e.player_index) ---@cast player -nil
+    local s = gui.get_storage(player)
+    if (s.built) then
+        return -- the buttons are hidden while solving; this is only a safeguard
     end
+    local speeds, items, targets = s.pending_speeds, s.pending_items, targets_dirty(s)
+    if (not (speeds or items or targets)) then
+        return
+    end
+    s.pending_speeds, s.pending_items = nil, nil
+    update_apply_button(s)
+    update_items_apply_buttons(s)
+    gui.callbacks.apply_all(player, speeds or {}, items or {}, targets)
 end
 
 --- With results the window takes this much of the screen's height and its panes stretch to fill
@@ -490,7 +602,8 @@ flib_gui.add_handlers({
     on_consumers_elem_changed = on_consumers_elem_changed,
     on_building_button_click = on_building_button_click,
     on_speed_changed = on_speed_changed,
-    on_apply_speeds_click = on_apply_speeds_click,
+    on_apply_click = on_apply_click,
+    on_items_undo_click = on_items_undo_click,
     on_undo_changes_click = on_undo_changes_click,
 }, nil, "bce")
 
@@ -555,8 +668,8 @@ end
 ---@return BCE.GuiElements
 function gui.build(player)
     local s = gui.get_storage(player)
-    -- button_projects_details: a window from an older version of the mod gets rebuilt
-    if (s.gui and s.gui.wnd_main.valid and s.gui.button_projects_details) then
+    -- button_items_apply: a window from an older version of the mod gets rebuilt
+    if (s.gui and s.gui.wnd_main.valid and s.gui.button_items_apply) then
         return s.gui
     end
     local existing = player.gui.screen[main_window_name]
@@ -637,6 +750,28 @@ function gui.build(player)
             style_mods = { height = 24, left_padding = 8, right_padding = 8, font = "default-semibold",
                 font_color = { 1, 1, 1 }, hovered_font_color = { 0, 0, 0 }, clicked_font_color = { 0, 0, 0 } },
             handler = { [defines.events.on_gui_click] = on_recommend_projects_click },
+        },
+        -- right-clicked items wait for these, like the targets' changes wait for their Apply
+        {
+            type = "sprite-button",
+            name = "button_items_undo",
+            style = "frame_action_button",
+            sprite = "utility/reset_white",
+            tooltip = { "gui.bottleneck-calc-extreme-items-undo" },
+            visible = false,
+            style_mods = { left_margin = 8 },
+            mouse_button_filter = { "left" },
+            handler = { [defines.events.on_gui_click] = on_items_undo_click },
+        },
+        {
+            type = "sprite-button",
+            name = "button_items_apply",
+            style = "frame_action_button",
+            sprite = "utility/check_mark_white",
+            tooltip = { "gui.bottleneck-calc-extreme-items-apply" },
+            visible = false,
+            mouse_button_filter = { "left" },
+            handler = { [defines.events.on_gui_click] = on_apply_click },
         },
     })
     items_pane.style_mods = { vertically_stretchable = true }
@@ -835,6 +970,7 @@ local function update_visibility(s)
     -- projects need an answer the solver finished
     ui.button_recommend_projects.visible = not s.projects_open and s.solved ~= nil
         and s.solved.lp.status == "optimal"
+    update_items_apply_buttons(s)
     -- an empty column would still take up the flow's spacing, pushing the right one over
     ui.flow_left.visible = ui.pane_items.visible or ui.pane_projects.visible
     apply_window_height(game.get_player(ui.wnd_main.player_index) --[[@as LuaPlayer]], ui)
@@ -1207,7 +1343,9 @@ end
 ---@param e BCE.Item
 ---@param mark table? a regret mark cell (regret_mark), for short items
 ---@param name_width number? the name's width (default ITEM_NAME_WIDTH)
-local function item_icon(e, mark, name_width)
+---@param pending table<string, true>? items right-clicked, waiting for Apply
+local function item_icon(e, mark, name_width, pending)
+    pending = pending and pending[e.id]
     name_width = name_width or ITEM_NAME_WIDTH
     local ui = api.node.gui_default(e.node)
     local data = api.gui.gui_button_and_text(ui, nil)
@@ -1219,11 +1357,7 @@ local function item_icon(e, mark, name_width)
         button.handler = { [defines.events.on_gui_click] = on_item_button_click }
         local own = data.button.tooltip ~= "" and data.button.tooltip or nil
         if (clickable) then
-            button.style = e.mode == "counted" and "flib_slot_button_default" or "flib_slot_button_green"
-            button.tooltip = { "", own or "", (own and "\n\n" or ""),
-                { e.mode == "counted" and "gui.bottleneck-calc-extreme-item-click-unlimited"
-                    or "gui.bottleneck-calc-extreme-item-click-count" },
-                "\n", { "gui.bottleneck-calc-extreme-item-right-click" } }
+            button.style, button.tooltip = item_button_look(e, own, pending)
         else
             button.style_mods = { margin = 4 }
             button.tooltip = { "", own or "", (own and "\n\n" or ""),
@@ -1292,7 +1426,8 @@ local SURPLUS_ROWS = 20
 ---@param kind "short" | "enough" | "used"
 ---@param compact boolean only the difference column, and fewer rows
 ---@param regrets table<string, { project: BCE.Project, rank: integer }>? short items better handled by a project
-local function item_section(parent, caption, help, list, max_rows, kind, compact, regrets)
+---@param pending table<string, true>? items right-clicked, waiting for Apply
+local function item_section(parent, caption, help, list, max_rows, kind, compact, regrets, pending)
     if (#list == 0) then
         if (kind == "short") then
             flib_gui.add(parent, header_def(caption, help))
@@ -1354,7 +1489,7 @@ local function item_section(parent, caption, help, list, max_rows, kind, compact
     local function add_row(t, e)
         if (kind == "used") then
             flib_gui.add(t, {
-                item_icon(e, nil, name_width),
+                item_icon(e, nil, name_width, pending),
                 { type = "label", caption = { "gui.bottleneck-calc-extreme-row-used", amount(e, e.needed) } },
             })
             return
@@ -1362,7 +1497,7 @@ local function item_section(parent, caption, help, list, max_rows, kind, compact
         local diff_caption = difference_caption(e.capacity, e.needed, function(x) return amount(e, x) end)
         local mark = kind == "short" and regret_mark(regrets and regrets[e.id]) or nil
         if (compact) then
-            flib_gui.add(t, { item_icon(e, mark, name_width), cell(diff_caption, 3) })
+            flib_gui.add(t, { item_icon(e, mark, name_width, pending), cell(diff_caption, 3) })
             return
         end
         local shown = percent(e.coverage)
@@ -1374,7 +1509,7 @@ local function item_section(parent, caption, help, list, max_rows, kind, compact
             color = e.coverage < 1.05 and color_yellow or color_green
         end
         flib_gui.add(t, {
-            item_icon(e, mark),
+            item_icon(e, mark, nil, pending),
             cell(amount(e, e.needed), 1),
             cell(amount(e, e.capacity), 2),
             cell(diff_caption, 3),
@@ -2757,7 +2892,7 @@ render_targets = function(player, s, ui)
             name = "bce_apply_speeds",
             caption = { "gui.bottleneck-calc-extreme-apply-speeds" },
             tooltip = { "gui.bottleneck-calc-extreme-apply-speeds-tooltip" },
-            handler = { [defines.events.on_gui_click] = on_apply_speeds_click },
+            handler = { [defines.events.on_gui_click] = on_apply_click },
         },
     })
 end
@@ -2822,10 +2957,10 @@ function gui.render(player, result)
         update_visibility(s)
         return
     end
-    item_section(ti, { "gui.bottleneck-calc-extreme-short", tostring(#short) }, "short", short, max_rows, "short", compact, regrets)
-    item_section(ti, { "gui.bottleneck-calc-extreme-enough", tostring(#enough) }, "enough", enough, max_rows, "enough", compact)
-    item_section(ti, { "gui.bottleneck-calc-extreme-inputs" }, "inputs", inputs, max_rows, "used", compact)
-    item_section(ti, { "gui.bottleneck-calc-extreme-unlimited" }, "unlimited", unlimited, max_rows, "used", compact)
+    item_section(ti, { "gui.bottleneck-calc-extreme-short", tostring(#short) }, "short", short, max_rows, "short", compact, regrets, s.pending_items)
+    item_section(ti, { "gui.bottleneck-calc-extreme-enough", tostring(#enough) }, "enough", enough, max_rows, "enough", compact, nil, s.pending_items)
+    item_section(ti, { "gui.bottleneck-calc-extreme-inputs" }, "inputs", inputs, max_rows, "used", compact, nil, s.pending_items)
+    item_section(ti, { "gui.bottleneck-calc-extreme-unlimited" }, "unlimited", unlimited, max_rows, "used", compact, nil, s.pending_items)
     update_visibility(s)
 end
 

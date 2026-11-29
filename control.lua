@@ -136,7 +136,18 @@ local function run_scan(player, cold)
     start_solve(player, from)
 end
 
-gui.callbacks.rescan = run_scan
+--- Refresh (the button, or opening the window with no answer kept, as after a mod update). It
+--- drops every change still waiting for Apply (target changes, speeds, right-clicked items): only
+--- Apply puts them in, so a Refresh never starts with changes the player may no longer remember
+--- making.
+---@param player LuaPlayer
+---@param cold boolean? from scratch, never continuing from the last answer
+local function refresh(player, cold)
+    gui.discard_pending(gui.get_storage(player))
+    run_scan(player, cold)
+end
+
+gui.callbacks.rescan = refresh
 
 --- Whether the last scan had targets. Then target changes wait for Apply, so several can be
 --- made before the (slow) scan and analysis; on a clean slate they start it right away.
@@ -176,19 +187,10 @@ gui.callbacks.restore_targets = function(player, entities)
     targets_changed(player)
 end
 
---- Apply with target changes: the new speeds, then scan the new targets and work them out.
-gui.callbacks.apply = function(player, speeds)
-    local s = gui.get_storage(player)
-    for row_key, speed in pairs(speeds) do
-        s.speeds[row_key] = (math.abs(speed - 1) > 1e-9) and speed or nil
-    end
-    run_scan(player)
-end
-
 --- Target groups' speeds changed (Apply): continue from the last answer when possible, which
 --- only a finished one is. After a cancel there is none, so it starts over. (The targets are
 --- read-only while solving, so this never runs during one.)
-gui.callbacks.set_speeds = function(player, changes)
+local function set_speeds(player, changes)
     local s = gui.get_storage(player)
     local built = (not s.built) and s.solved or nil
     -- the projects were tried on the answer that is about to change
@@ -293,15 +295,33 @@ gui.callbacks.reset = function(player)
     s.overrides = {}
     s.speeds = {}
     s.pending_speeds = nil
+    s.pending_items = nil
     s.targets = {}
     run_scan(player)
 end
 
---- Item icon click: treat the item as unlimited (don't trace where it comes from), or count it again.
-gui.callbacks.toggle_item = function(player, node_id)
+--- Either Apply button: every change waiting goes in, in one scan or solve. Right-clicked items
+--- switch between unlimited (not traced to where they come from) and counted.
+---@param speeds table<string, number> target group key -> new speed
+---@param items table<string, true> node ids to switch
+---@param targets boolean the targets changed: scan again
+gui.callbacks.apply_all = function(player, speeds, items, targets)
     local s = gui.get_storage(player)
-    s.overrides[node_id] = (not s.overrides[node_id]) and "ignored" or nil
-    start_solve(player)
+    for node_id in pairs(items) do
+        s.overrides[node_id] = (not s.overrides[node_id]) and "ignored" or nil
+    end
+    if (not targets and not next(items)) then
+        set_speeds(player, speeds) -- speeds alone can often continue from the last answer
+        return
+    end
+    for row_key, speed in pairs(speeds) do
+        s.speeds[row_key] = (math.abs(speed - 1) > 1e-9) and speed or nil
+    end
+    if (targets) then
+        run_scan(player) -- the new targets; continues from the last answer when it can
+    else
+        start_solve(player) -- other unlimited items: from scratch
+    end
 end
 
 --- Shows the window as it was left: the last results, a running solve, or (after a restart or a
@@ -318,7 +338,7 @@ show_window = function(player)
         gui.show_progress(player, { "gui.bottleneck-calc-extreme-stopped" })
     else
         s.surface_index = s.surface_index or player.surface.index
-        run_scan(player)
+        refresh(player)
     end
 end
 
