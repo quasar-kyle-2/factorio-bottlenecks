@@ -270,7 +270,8 @@ end
 ---@param node Rates.Node
 ---@param to_fuel table<string, true> model.to_fuel
 ---@return boolean
-local function voidable_node(node, to_fuel)
+---@return "fuel" | "to_fuel" | "other" | nil why (nil: it isn't)
+local function voidable_reason(node, to_fuel)
     local t, proto, key = node.type, nil, nil
     if (t == "item") then
         proto, key = node.item, "item/" .. node.item.name
@@ -279,9 +280,19 @@ local function voidable_node(node, to_fuel)
     elseif (t == "any" and node.details and node.details.type == "any-fluid" and node.details.fluid) then
         proto, key = node.details.fluid, "fluid/" .. node.details.fluid.name
     else
-        return true
+        return "other"
     end
-    return free_fuel(proto, t == "item") or to_fuel[key] == true
+    if (free_fuel(proto, t == "item")) then
+        return "fuel"
+    end
+    return to_fuel[key] and "to_fuel" or nil
+end
+
+---@param node Rates.Node
+---@param to_fuel table<string, true>
+---@return boolean
+local function voidable_node(node, to_fuel)
+    return voidable_reason(node, to_fuel) ~= nil
 end
 
 ---@param amounts Rates.Configuration.Amount[]
@@ -1126,6 +1137,7 @@ end
 ---@field node_con table<string, integer> item -> its balance row
 ---@field track_steam boolean
 ---@field void table<string, string> counted item -> "default" (may be voided anyway) | "override" (right-clicked)
+---@field void_why table<string, string> "default" items -> why: "supply" | "target" | "fuel" | "to_fuel" | "other"
 ---@field equal table<string, true>? "Restrict voiding" on: items whose balance is made = used
 
 --- Which items are counted and which rows feed the targets: everything model.build needs before
@@ -1196,11 +1208,14 @@ function model.prepare(scan, overrides, track_steam, no_void)
         end
     end
     local to_fuel = scan.to_fuel or {}
-    local void = {} ---@type table<string, string>
+    local void, void_why = {}, {} ---@type table<string, string>, table<string, string>
     for id, m in pairs(modes) do
         if (m == "counted") then
-            if (supply_ids[id] or target_made[id] or voidable_node(nodes[id].node, to_fuel)) then
+            local why = (supply_ids[id] and "supply") or (target_made[id] and "target")
+                or voidable_reason(nodes[id].node, to_fuel)
+            if (why) then
                 void[id] = "default"
+                void_why[id] = why
             elseif (overrides[id] == "voidable") then
                 void[id] = "override"
             end
@@ -1235,6 +1250,7 @@ function model.prepare(scan, overrides, track_steam, no_void)
     end
     return {
         void = void,
+        void_why = void_why,
         equal = equal,
         nodes = nodes,
         modes = modes,
@@ -1370,6 +1386,7 @@ function model.build(scan, overrides, track_steam, speeds, prep, no_void)
         modes = prep.modes,
         defaults = prep.defaults,
         void = prep.void,
+        void_why = prep.void_why,
         equal = prep.equal,
         no_void = no_void or false,
         nodes = nodes,
@@ -1772,6 +1789,7 @@ function model.warm_build(built, old_scan, scan, overrides, speeds, no_void)
     built.kept = prep.kept
     built.row_var, built.twin_var, built.col_of = row_var, twin_var, col_of
     built.modes, built.defaults, built.nodes, built.void = prep.modes, prep.defaults, prep.nodes, prep.void
+    built.void_why = prep.void_why
     built.overrides = copy_flat(overrides)
     built.caps, built.capped = nil, nil
     -- projects: the candidates (and their locked columns) still hold if what they depend on is
@@ -1867,6 +1885,7 @@ end
 ---@field mode "counted" | "free" | "ignored"
 ---@field default_mode string
 ---@field void string? "default" | "override": may be made faster than it is used even with "Restrict voiding" on (model.prepare)
+---@field void_why string? for "default": "supply" | "target" | "fuel" | "to_fuel" | "other"
 ---@field blocking number? "Restrict voiding" on and a target held back: what voiding this item would gain (math.huge: nothing in the chain uses it)
 ---@field needed number per second, used by the target chain at the chosen speeds
 ---@field made number per second, made at those rates (needed plus what comes along anyway)
@@ -1907,7 +1926,8 @@ function model.results(built, scan, speeds)
         local e = items[id]
         if (not e) then
             e = { id = id, node = nodes[id].node, mode = modes[id], default_mode = built.defaults[id],
-                void = built.void and built.void[id], needed = 0, made = 0, capacity = 0 }
+                void = built.void and built.void[id], void_why = built.void_why and built.void_why[id],
+                needed = 0, made = 0, capacity = 0 }
             items[id] = e
         end
         return e

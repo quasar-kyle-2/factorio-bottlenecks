@@ -387,6 +387,10 @@ end
 local function item_button_look(e, own, pending, no_void, more)
     local cur = item_override(e)
     local style, text
+    -- what it is now: voidable because you marked it, or anyway (and why)
+    local heading = (cur == "voidable" and { "gui.bottleneck-calc-extreme-item-voidable" })
+        or (e.void == "default" and cur ~= "ignored" and { "gui.bottleneck-calc-extreme-item-voidable-" .. (e.void_why or "other") })
+        or nil
     if (pending ~= nil) then
         style = "flib_slot_button_yellow"
         local nxt = next_override(e, pending, no_void)
@@ -394,7 +398,8 @@ local function item_button_look(e, own, pending, no_void, more)
             or (nxt == "voidable" and "item-next-voidable") or "item-next-count"
         local key = (pending == "ignored" and "item-pending-unlimited") or (pending == "voidable" and "item-pending-voidable")
             or "item-pending-count"
-        text = { "", { "gui.bottleneck-calc-extreme-" .. key }, " ", { "gui.bottleneck-calc-extreme-item-pending-next", { "gui.bottleneck-calc-extreme-" .. next_key } } }
+        text = { "", { "gui.bottleneck-calc-extreme-" .. key }, " ",
+            { "gui.bottleneck-calc-extreme-item-pending-next", { "gui.bottleneck-calc-extreme-" .. next_key } } }
     else
         style = (cur == "ignored" and "flib_slot_button_green") or (cur == "voidable" and "flib_slot_button_blue")
             or "flib_slot_button_default"
@@ -404,11 +409,10 @@ local function item_button_look(e, own, pending, no_void, more)
         -- allowing voiding waits for Apply only when it changes the report (box unchecked)
         local hint = nxt == "voidable" and { no_void and "gui.bottleneck-calc-extreme-item-click-apply-hint"
             or "gui.bottleneck-calc-extreme-item-click-now" } or ""
-        text = { "", cur == "voidable" and { "gui.bottleneck-calc-extreme-item-voidable" } or "", cur == "voidable" and "\n\n" or "",
-            { "gui.bottleneck-calc-extreme-" .. key }, nxt == "voidable" and " " or "", hint }
+        text = { "", { "gui.bottleneck-calc-extreme-" .. key }, nxt == "voidable" and " " or "", hint }
     end
-    return style, { "", own or "", (own and "\n\n" or ""), more or "", more and "\n\n" or "", text,
-        "\n", { "gui.bottleneck-calc-extreme-item-right-click" } }
+    return style, { "", own or "", (own and "\n\n" or ""), heading or "", heading and "\n" or "",
+        more or "", more and "\n\n" or "", text, "\n", { "gui.bottleneck-calc-extreme-item-right-click" } }
 end
 
 --- Rows a Make more tooltip lists before "and N more".
@@ -524,6 +528,9 @@ local function update_items_apply_buttons(s)
     local waiting = (s.pending_items ~= nil or s.void_changes ~= nil) and s.built == nil
     ui.button_items_apply.visible = waiting
     ui.button_items_undo.visible = waiting
+    -- the compact title bar has no room for both: Recommend projects steps aside meanwhile
+    ui.button_recommend_projects.visible = not s.projects_open and s.solved ~= nil
+        and not (waiting and s.is_pinned) and s.solved.lp.status == "optimal"
 end
 
 --- Item icons: click shows its report under the targets; right-click marks the item for its next
@@ -1281,6 +1288,7 @@ local function update_visibility(s)
     ui.pane_projects.visible = s.result ~= nil and s.projects_open == true and #ui.table_projects.children > 0
     -- projects need an answer the solver finished
     ui.button_recommend_projects.visible = not s.projects_open and s.solved ~= nil
+        and not (s.is_pinned and (s.pending_items ~= nil or s.void_changes ~= nil) and s.built == nil)
         and s.solved.lp.status == "optimal"
     update_items_apply_buttons(s)
     -- an empty column would still take up the flow's spacing, pushing the right one over
@@ -1745,6 +1753,8 @@ local function section_header(parent, caption, help)
     local label = header_def(caption, help)
     local void_surplus = render_checkbox
     if (void_surplus == nil) then
+        -- not the first section: a line above it, like the item report's sections
+        flib_gui.add(parent, { type = "line", direction = "horizontal", style_mods = { top_margin = 6 } })
         flib_gui.add(parent, label)
         return
     end
@@ -1792,8 +1802,9 @@ local function item_section(parent, caption, help, list, max_rows, kind, compact
     else
         section_header(parent, caption, help)
     end
-    if (compact and kind == "enough") then
-        -- compact: only how many are close to their limit and how many have plenty
+    if (compact and kind == "enough" and not render_all_rows) then
+        -- compact: only how many are close to their limit and how many have plenty (expanded:
+        -- every item, like the other sections)
         local balanced = 0
         while (balanced < #list and list[balanced + 1].coverage <= SURPLUS_COVERAGE) do
             balanced = balanced + 1
@@ -1806,9 +1817,9 @@ local function item_section(parent, caption, help, list, max_rows, kind, compact
         end
         return
     end
-    -- used and made under needed and can make (one line in the compact window)
+    -- used and made under needed and can make (compact: made - used, in the difference column)
     local used_made = kind == "used" or kind == "unused" or kind == "voidable"
-    local two = kind == "blocking" or (used_made and compact)
+    local two = kind == "blocking"
     local columns = (two or compact) and 2 or 5
     local name_width = compact and ITEM_NAME_WIDTH + COMPACT_SHIFT or nil
     local function new_table()
@@ -1859,18 +1870,19 @@ local function item_section(parent, caption, help, list, max_rows, kind, compact
     local function add_row(t, e)
         if (two) then
             local caption
-            if (kind == "used") then
-                caption = { "gui.bottleneck-calc-extreme-row-used", amount(e, e.needed) }
-            elseif (kind == "unused") then
-                caption = { "gui.bottleneck-calc-extreme-row-made", amount(e, e.made) }
-            elseif (used_made) then
-                caption = (e.made < FLOW_TOL and e.needed < FLOW_TOL) and { "gui.bottleneck-calc-extreme-row-not-in-plan" }
-                    or { "gui.bottleneck-calc-extreme-row-made-used", amount(e, e.made), amount(e, e.needed) }
-            else
-                caption = { e.blocking == math.huge and "gui.bottleneck-calc-extreme-row-blocking-unused"
-                    or "gui.bottleneck-calc-extreme-row-blocking" }
-            end
+            local caption = { e.blocking == math.huge and "gui.bottleneck-calc-extreme-row-blocking-unused"
+                or "gui.bottleneck-calc-extreme-row-blocking" }
             flib_gui.add(t, { item_icon(e, nil, name_width, pending), { type = "label", caption = caption } })
+            return
+        end
+        if (used_made and compact) then
+            -- made - used, white: like the other sections' difference, though not coverage
+            local diff = e.made - e.needed
+            local caption = ""
+            if (math.abs(diff) > FLOW_TOL) then
+                caption = { "", diff < 0 and "−" or "+", amount(e, math.abs(diff)) }
+            end
+            flib_gui.add(t, { item_icon(e, nil, name_width, pending), cell(caption, 3) })
             return
         end
         if (used_made) then
@@ -2226,18 +2238,12 @@ function gui.show_item_detail(player, id, missing, from_history)
     render_detail(s.gui.table_detail, s, s.result)
 end
 
---- An item that may be voided (anyway, or because you marked it) and that is made faster than
---- needed: its tooltip in the item report says Voidable, under its coverage.
+--- An item that may be voided (anyway, or because you marked it): its tooltip in the item report
+--- says Voidable, under its coverage.
 ---@param item BCE.Item?
 ---@return boolean
 local function voidable_surplus(item)
-    if (not (item and item.void)) then
-        return false
-    end
-    if (item.coverage) then
-        return item.coverage > 1
-    end
-    return (item.made or 0) > 0
+    return item ~= nil and item.void ~= nil and item.mode == "counted"
 end
 
 --- Clickable item icon: opens that item's report.
