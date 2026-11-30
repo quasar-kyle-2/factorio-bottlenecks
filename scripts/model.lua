@@ -1138,6 +1138,7 @@ end
 ---@field track_steam boolean
 ---@field void table<string, string> counted item -> "default" (may be voided anyway) | "override" (right-clicked)
 ---@field void_why table<string, string> "default" items -> why: "supply" | "target" | "fuel" | "to_fuel" | "other"
+---@field dead_marks table<string, true> items marked voidable that are voidable anyway (a fuel, one step from fuel, not an item or fluid)
 ---@field equal table<string, true>? "Restrict voiding" on: items whose balance is made = used
 
 --- Which items are counted and which rows feed the targets: everything model.build needs before
@@ -1209,6 +1210,10 @@ function model.prepare(scan, overrides, track_steam, no_void)
     end
     local to_fuel = scan.to_fuel or {}
     local void, void_why = {}, {} ---@type table<string, string>, table<string, string>
+    -- voidable marks on items voidable anyway by what they are: they do nothing, and the Items
+    -- pane doesn't show them, so they couldn't be unmarked (start_solve drops them). Those voidable
+    -- because they are brought in or made by a target stay: that can change with the targets.
+    local dead_marks = {} ---@type table<string, true>
     for id, m in pairs(modes) do
         if (m == "counted") then
             local why = (supply_ids[id] and "supply") or (target_made[id] and "target")
@@ -1219,6 +1224,9 @@ function model.prepare(scan, overrides, track_steam, no_void)
             elseif (overrides[id] == "voidable") then
                 void[id] = "override"
             end
+        end
+        if (overrides[id] == "voidable" and voidable_reason(nodes[id].node, to_fuel)) then
+            dead_marks[id] = true
         end
     end
     -- the rest is made only as fast as it is used: what the chain makes of it gets a row too
@@ -1251,6 +1259,7 @@ function model.prepare(scan, overrides, track_steam, no_void)
     return {
         void = void,
         void_why = void_why,
+        dead_marks = dead_marks,
         equal = equal,
         nodes = nodes,
         modes = modes,
@@ -1387,6 +1396,7 @@ function model.build(scan, overrides, track_steam, speeds, prep, no_void)
         defaults = prep.defaults,
         void = prep.void,
         void_why = prep.void_why,
+        dead_marks = prep.dead_marks,
         equal = prep.equal,
         no_void = no_void or false,
         nodes = nodes,
@@ -1789,7 +1799,7 @@ function model.warm_build(built, old_scan, scan, overrides, speeds, no_void)
     built.kept = prep.kept
     built.row_var, built.twin_var, built.col_of = row_var, twin_var, col_of
     built.modes, built.defaults, built.nodes, built.void = prep.modes, prep.defaults, prep.nodes, prep.void
-    built.void_why = prep.void_why
+    built.void_why, built.dead_marks = prep.void_why, prep.dead_marks
     built.overrides = copy_flat(overrides)
     built.caps, built.capped = nil, nil
     -- projects: the candidates (and their locked columns) still hold if what they depend on is
@@ -1860,23 +1870,6 @@ function model.uncap_supplies(built)
     built.caps = nil
     built.capped = nil
     return true
-end
-
---- Change a target group's speed on a solved model, so lp.step continues from the last answer
---- instead of solving again from scratch. False when that isn't possible (build it again).
----@param built table
----@param scan BCE.Scan
----@param row_key string
----@param speed number
----@return boolean
-function model.set_speed(built, scan, row_key, speed)
-    for _, ri in ipairs(built.kept) do
-        local row = scan.rows[ri]
-        if (row.key == row_key and row.is_target) then
-            return lp.lower_into(built.lp, built.row_var[ri], speed * row.count_max, built.twin_var[ri])
-        end
-    end
-    return false
 end
 
 ---@class BCE.Item
@@ -2636,16 +2629,19 @@ local function whatif_prepare(job, built, scan)
     for _, c in ipairs(pool) do
         job.tests[#job.tests + 1] = { cand = c, var = built.cand_var[c.n] }
     end
-    local base_twin, base_run = {}, {}
+    local base_twin, base_run, total_rent = {}, {}, 0
     for _, ri in ipairs(built.kept) do
         if (not rows[ri].is_target) then
             local tv = built.twin_var[ri]
             local t = tv and lp.value(L, tv) or 0
             base_twin[ri] = t
             base_run[ri] = lp.value(L, built.row_var[ri]) + t
+            -- the same rows drent counts (whatif_read), so the projects' bars compare to it
+            total_rent = total_rent + base_run[ri] * rows[ri].rent
         end
     end
     job.base_twin, job.base_run, job.obj0 = base_twin, base_run, objective(L)
+    job.total_rent = total_rent
     -- shared by every test: each unlocks one column of this basis (lp.set_upper)
     job.duals = lp.duals(L)
     job.phase = "test"
@@ -2872,6 +2868,7 @@ end
 ---@field tested integer
 ---@field extra_buildings number new buildings the plan adds in groups you have
 ---@field extra_hassle number their hassle
+---@field total_rent number running cost per second of every building the plan runs, targets left out
 ---@field list BCE.Project[] best first, at most model.SHOW_PROJECTS
 
 --- The tried projects, best first.
@@ -2919,7 +2916,7 @@ function model.whatif_finish(job, built, scan, result)
             h = h + x * model.clone_hassle(scan.rows[ri], scan.lane_rate)
         end
     end
-    return { tested = #job.results, extra_buildings = n, extra_hassle = h, list = list }
+    return { tested = #job.results, extra_buildings = n, extra_hassle = h, total_rent = job.total_rent or 0, list = list }
 end
 
 --- Regret: a shown project that would make at least 1 and 20% of these new buildings

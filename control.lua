@@ -85,6 +85,13 @@ local function start_solve(player, from)
         built = model.build(s.scan, s.overrides, true, s.speeds, nil, s.no_void)
         built.epoch = storage.cold_epoch or 0
     end
+    -- voidable marks on items that are voidable anyway do nothing and can't be seen to unmark
+    for id, _ in pairs(built.dead_marks or {}) do
+        if (s.overrides[id] == "voidable") then
+            s.overrides[id] = nil
+        end
+        built.overrides[id] = nil
+    end
     s.built = built
     s.solved = nil
     s.result = nil
@@ -188,32 +195,6 @@ gui.callbacks.restore_targets = function(player, entities)
     targets_changed(player)
 end
 
---- Target groups' speeds changed (Apply): continue from the last answer when possible, which
---- only a finished one is. After a cancel there is none, so it starts over. (The targets are
---- read-only while solving, so this never runs during one.)
-local function set_speeds(player, changes)
-    local s = gui.get_storage(player)
-    local built = (not s.built) and s.solved or nil
-    -- the projects were tried on the answer that is about to change
-    s.proj_job = nil
-    s.projects_open = nil
-    local warm = built ~= nil and s.scan ~= nil and model.uncap_supplies(built)
-    for row_key, speed in pairs(changes) do
-        s.speeds[row_key] = (math.abs(speed - 1) > 1e-9) and speed or nil
-        -- once one can't continue, the rest needn't try: start_solve builds from scratch
-        warm = warm and model.set_speed(built, s.scan, row_key, speed)
-    end
-    if (warm) then
-        built.warm = true
-        s.stopped = nil
-        s.built = built
-        s.solved = nil
-        gui.update_progress(player, progress_caption(built))
-    else
-        start_solve(player)
-    end
-end
-
 gui.callbacks.add_consumers = function(player, type, name)
     local s = gui.get_storage(player)
     if (s.built) then
@@ -301,29 +282,23 @@ gui.callbacks.reset = function(player)
     run_scan(player)
 end
 
---- Either Apply button: every change waiting goes in, in one scan or solve. Right-clicked items
---- get their new state: counted, voidable (with "Restrict voiding" on) or unlimited (not traced
---- to where they come from).
+--- Either Apply button: every change waiting goes in, with a fresh scan as Refresh does (an
+--- answer worked out on an old scan can disagree with Refresh). Right-clicked items get their new
+--- state: counted, voidable (with "Restrict voiding" on) or unlimited (not traced to where they
+--- come from).
 ---@param speeds table<string, number> target group key -> new speed
 ---@param items table<string, string|false> node id -> its new override ("ignored" | "voidable"), false: counted
----@param targets boolean the targets changed: scan again
+---@param targets boolean the targets changed (the scan runs either way)
 gui.callbacks.apply_all = function(player, speeds, items, targets)
     local s = gui.get_storage(player)
     for node_id, v in pairs(items) do
         s.overrides[node_id] = v or nil
     end
-    if (not targets and not next(items)) then
-        set_speeds(player, speeds) -- speeds alone can often continue from the last answer
-        return
-    end
     for row_key, speed in pairs(speeds) do
         s.speeds[row_key] = (math.abs(speed - 1) > 1e-9) and speed or nil
     end
-    if (targets) then
-        run_scan(player) -- the new targets; continues from the last answer when it can
-    else
-        start_solve(player) -- other unlimited items: from scratch
-    end
+    -- the factory as it is now, like Refresh; continues from the last answer when it can
+    run_scan(player)
 end
 
 --- Shows the window as it was left: the last results, a running solve, or (after a restart or a

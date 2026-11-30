@@ -1,6 +1,6 @@
 ---------------------------------------------------------------------------------------------------
 Version: 2.1.0
-Date: 2026-11-29
+Date: 2026-11-30
   Features:
     - Items: a "Restrict voiding" checkbox above the lists, unchecked by default to match previous
       behavior. When checked, buildings only make each item as fast as it gets used, so a byproduct
@@ -21,6 +21,8 @@ Date: 2026-11-29
       the report straight away. The item turns yellow, and undo and Apply buttons appear next to the
       Items pane's title, so you can switch several items and wait for the report only once
     - Either Apply button, in Targets or in Items, applies every change waiting in both panes
+    - Apply scans the factory again first, like Refresh, so the report always matches the factory
+      as it is now
     - Refresh, including the one after a mod update, throws away changes you haven't applied
       (targets, speeds, right-clicked items) instead of keeping some of them. Only Apply puts
       them in
@@ -28,6 +30,9 @@ Date: 2026-11-29
       never recommended
     - Items: a short item's tooltip lists the recipes to build more of (the item report's "new"
       column), and how many other recipes won't raise target output
+    - Projects: a full green bar in the "Saves" column means at least 2% of the plan's build cost,
+      and in the running cost column at least 1% of the plan's running cost, so when even the best
+      project saves little, every bar stays short. The running cost tooltips show the plan's total
 ---------------------------------------------------------------------------------------------------
 Version: 2.0.0
 Date: 2026-11-28

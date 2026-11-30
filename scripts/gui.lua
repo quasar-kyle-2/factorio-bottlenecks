@@ -3177,6 +3177,10 @@ render_projects = function(s)
         max_saved = math.max(max_saved, p.saved)
         max_rent = math.max(max_rent, -p.drent)
     end
+    -- a full green bar takes at least 2% of the plan's build cost, so weak projects don't look strong
+    max_saved = math.max(max_saved, 0.02 * (pr.extra_hassle or 0))
+    -- likewise 1% of the plan's running cost (lower: projects seldom save much of it)
+    max_rent = math.max(max_rent, 0.01 * (pr.total_rent or 0))
     local rows = s.scan and s.scan.rows or {}
     for k, p in ipairs(pr.list) do
         local quality = p.quality or prototypes.quality.normal
@@ -3202,10 +3206,12 @@ render_projects = function(s)
         end
         local rent
         if (p.drent < -1e-6 and max_rent > 0) then
-            rent = bar(-p.drent / max_rent, { "gui.bottleneck-calc-extreme-projects-rent-tooltip", round_cost(-p.drent) })
+            rent = bar(-p.drent / max_rent, { "gui.bottleneck-calc-extreme-projects-rent-tooltip", round_cost(-p.drent),
+                round_cost(pr.total_rent or 0) })
         else
             -- it goes up: red, on the same scale as the green bars, full past the greatest of them
-            local tip = { "gui.bottleneck-calc-extreme-projects-rent-up-tooltip", round_cost(p.drent) }
+            local tip = { "gui.bottleneck-calc-extreme-projects-rent-up-tooltip", round_cost(p.drent),
+                round_cost(pr.total_rent or 0) }
             if (p.drent > 1e-6) then
                 rent = red_bar(max_rent > 0 and p.drent / max_rent or 1, tip)
             else
