@@ -223,6 +223,67 @@ local function special_fuel(item)
     return true
 end
 
+--- A fuel you can burn for something whenever you have too much of it: any item or fluid with a
+--- fuel value, except special fuels (special_fuel), which are traced like any other input.
+---@param proto LuaItemPrototype | LuaFluidPrototype
+---@param is_item boolean
+---@return boolean
+local function free_fuel(proto, is_item)
+    if ((proto.fuel_value or 0) <= 0) then
+        return false
+    end
+    return not (is_item and special_fuel(proto --[[@as LuaItemPrototype]]))
+end
+
+--- Items and fluids an unlocked recipe turns straight into fuel (free_fuel), from that one
+--- ingredient alone: composting into biomass, coal slurry into fuel. Turning something into fuel
+--- isn't voiding it, so with "Restrict voiding" on they may still be made faster than they are
+--- used. Hidden recipes never count (Pyanodon's void recipes are hidden).
+---@param force LuaForce
+---@return table<string, true> "item/<name>" or "fluid/<name>"
+function model.to_fuel(force)
+    local set = {}
+    for name, r in pairs(force.recipes) do
+        local proto = r.enabled and prototypes.recipe[name]
+        local ings = proto and not proto.hidden and proto.ingredients
+        if (ings and #ings == 1 and #proto.products > 0) then
+            local all = true
+            for _, p in ipairs(proto.products) do
+                local pp = (p.type == "item" and prototypes.item[p.name]) or (p.type == "fluid" and prototypes.fluid[p.name])
+                if (not pp or p.name == ings[1].name or not free_fuel(pp, p.type == "item")) then
+                    all = false
+                    break
+                end
+            end
+            if (all) then
+                set[ings[1].type .. "/" .. ings[1].name] = true
+            end
+        end
+    end
+    return set
+end
+
+--- With "Restrict voiding" on: whether an item may still be made faster than it is used, by
+--- what it is (a fuel, or one step from fuel). Anything but items and fluids may (crops on the
+--- ground and the like). Brought-in items, targets' products and right-clicked items are
+--- added by model.prepare.
+---@param node Rates.Node
+---@param to_fuel table<string, true> model.to_fuel
+---@return boolean
+local function voidable_node(node, to_fuel)
+    local t, proto, key = node.type, nil, nil
+    if (t == "item") then
+        proto, key = node.item, "item/" .. node.item.name
+    elseif (t == "fluid") then
+        proto, key = node.fluid, "fluid/" .. node.fluid.name
+    elseif (t == "any" and node.details and node.details.type == "any-fluid" and node.details.fluid) then
+        proto, key = node.details.fluid, "fluid/" .. node.details.fluid.name
+    else
+        return true
+    end
+    return free_fuel(proto, t == "item") or to_fuel[key] == true
+end
+
 ---@param amounts Rates.Configuration.Amount[]
 ---@return { id: string, node: Rates.Node, amount: number }[]
 local function sum_amounts(amounts)
@@ -271,6 +332,7 @@ end
 ---@field target_entities_without_conf integer
 ---@field planned_changes integer ghosts, queued upgrades and pending module requests counted in
 ---@field lane_rate number? items per second on one lane of the best belt unlocked (model.lane_rate)
+---@field to_fuel table<string, true>? items and fluids one recipe turns into fuel (model.to_fuel)
 
 --- Running cost ("rent", ongoing, per building-second), YAFC's definition of work: 0.02 per item
 --- and 0.0005 per fluid unit going in or out, and 0.1 per MJ of energy (electricity, heat, fuel).
@@ -717,6 +779,7 @@ function model.scan(surface, force, target_ids, use_analyzer)
         lane_rate = model.lane_rate(force),
         use_analyzer = use_analyzer and true or false,
         tech_sig = model.tech_signature(force),
+        to_fuel = model.to_fuel(force),
     }
 end
 
@@ -841,6 +904,8 @@ end
 --              two columns with the same coefficients: up to the buildings you have (cheap),
 --              and any amount beyond that (expensive)
 --   items:     net production >= 0 (counted items); unlimited and unmade items have no row.
+--              With "Restrict voiding" on, net production = 0 instead for items that may not
+--              be voided (model.prepare), and every such item the chain makes gets a row
 --              Items brought in from outside the model (nothing makes them, or dig sites make
 --              them by script) get a supply column, capped at what the factory made in the last
 --              hour (or what the plan uses, if more): model.cap_supplies, after a first solve
@@ -874,6 +939,9 @@ local MIN_RENT = 1e-2
 local RUN_TOL = 1e-6
 --- Items needed or made slower than this per second are solver noise.
 local NEED_TOL = 1e-4
+--- Reduced cost below which an item isn't listed as holding back the targets. On a large Py base
+--- (2026-11-29) the items that mattered were worth 2,000 to 10,000,000 and the rest under 0.002.
+local BLOCKING_MIN = 1
 --- Upper bound of a supply column until it is capped.
 local SUPPLY_OPEN = 1e9
 
@@ -1057,14 +1125,17 @@ end
 ---@field need_sorted string[] items with a balance row
 ---@field node_con table<string, integer> item -> its balance row
 ---@field track_steam boolean
+---@field void table<string, string> counted item -> "default" (may be voided anyway) | "override" (right-clicked)
+---@field equal table<string, true>? "Restrict voiding" on: items whose balance is made = used
 
 --- Which items are counted and which rows feed the targets: everything model.build needs before
 --- the solver's columns.
 ---@param scan BCE.Scan
----@param overrides table<string, string> node id -> "ignored" (treated as unlimited)
+---@param overrides table<string, string> node id -> "ignored" (treated as unlimited) | "voidable"
 ---@param track_steam boolean?
+---@param no_void boolean? "Restrict voiding" is on
 ---@return BCE.Prep
-function model.prepare(scan, overrides, track_steam)
+function model.prepare(scan, overrides, track_steam, no_void)
     local rows = scan.rows
     local nodes = collect_nodes(rows)
 
@@ -1112,6 +1183,47 @@ function model.prepare(scan, overrides, track_steam)
             end
         end
     end
+    -- which counted items may be made faster than they are used, with "Restrict voiding" on:
+    -- brought in, made by the targets, fuel or one step from it, or right-clicked
+    local target_made = {} ---@type table<string, true>
+    for _, ri in ipairs(kept) do
+        if (rows[ri].is_target) then
+            for _, a in ipairs(rows[ri].amounts) do
+                if (a.amount > 0) then
+                    target_made[a.id] = true
+                end
+            end
+        end
+    end
+    local to_fuel = scan.to_fuel or {}
+    local void = {} ---@type table<string, string>
+    for id, m in pairs(modes) do
+        if (m == "counted") then
+            if (supply_ids[id] or target_made[id] or voidable_node(nodes[id].node, to_fuel)) then
+                void[id] = "default"
+            elseif (overrides[id] == "voidable") then
+                void[id] = "override"
+            end
+        end
+    end
+    -- the rest is made only as fast as it is used: what the chain makes of it gets a row too
+    local equal = nil ---@type table<string, true>?
+    if (no_void) then
+        equal = {}
+        for _, ri in ipairs(kept) do
+            for _, a in ipairs(rows[ri].amounts) do
+                if (a.amount > 0 and counted(a.id) and not void[a.id]) then
+                    need[a.id] = true
+                end
+            end
+        end
+        for id, _ in pairs(need) do
+            if (not void[id]) then
+                equal[id] = true
+            end
+        end
+    end
+
     local need_sorted = {} ---@type string[]
     for id, _ in pairs(need) do
         need_sorted[#need_sorted + 1] = id
@@ -1122,6 +1234,8 @@ function model.prepare(scan, overrides, track_steam)
         node_con[id] = i
     end
     return {
+        void = void,
+        equal = equal,
         nodes = nodes,
         modes = modes,
         defaults = defaults,
@@ -1137,10 +1251,11 @@ end
 ---@param overrides table<string, string> node id -> "ignored" (treated as unlimited)
 ---@param track_steam boolean?
 ---@param speeds table<string, number> target row key -> speed (1 = 100%); missing = 100%
----@param prep BCE.Prep? from model.prepare with the same scan, overrides and track_steam
-function model.build(scan, overrides, track_steam, speeds, prep)
+---@param prep BCE.Prep? from model.prepare with the same scan, overrides, track_steam and no_void
+---@param no_void boolean? "Restrict voiding" is on
+function model.build(scan, overrides, track_steam, speeds, prep, no_void)
     local rows = scan.rows
-    prep = prep or model.prepare(scan, overrides, track_steam)
+    prep = prep or model.prepare(scan, overrides, track_steam, no_void)
     local nodes, kept, need_sorted, node_con = prep.nodes, prep.kept, prep.need_sorted, prep.node_con
     local lane = scan.lane_rate
 
@@ -1187,10 +1302,16 @@ function model.build(scan, overrides, track_steam, speeds, prep)
 
     -- item balances: net production >= 0. Every row gets a tiny distinct offset: many balances
     -- are exactly 0, and that many tied rows make the simplex stall.
-    for _ in ipairs(need_sorted) do
+    -- Items that may not be voided: made = used, give or take that offset (the slack stays
+    -- within twice it, so the all-slack start is still feasible).
+    local slack_upper = {} ---@type table<integer, number>
+    for _, id in ipairs(need_sorted) do
         m = m + 1
         b[m] = EPS * (1 + ((m * 7919) % 1000) / 1000)
         sign[m] = -1
+        if (prep.equal and prep.equal[id]) then
+            slack_upper[m] = 2 * b[m]
+        end
     end
     for _, ri in ipairs(kept) do
         local v, t = row_var[ri], twin_var[ri]
@@ -1235,7 +1356,7 @@ function model.build(scan, overrides, track_steam, speeds, prep)
         cols = cols,
         upper = upper,
         b = b,
-        slack_upper = {},
+        slack_upper = slack_upper,
         costs = { cost },
         weights = { 1 },
     })
@@ -1248,6 +1369,9 @@ function model.build(scan, overrides, track_steam, speeds, prep)
         transfers = transfers,
         modes = prep.modes,
         defaults = prep.defaults,
+        void = prep.void,
+        equal = prep.equal,
+        no_void = no_void or false,
         nodes = nodes,
         n_targets = n_targets,
         n_constraints = m,
@@ -1433,9 +1557,10 @@ end
 ---@param scan BCE.Scan the new scan
 ---@param overrides table<string, string>
 ---@param speeds table<string, number>
+---@param no_void boolean? "Restrict voiding" is on
 ---@return boolean ok
 ---@return string why the outcome, for tests
-function model.warm_build(built, old_scan, scan, overrides, speeds)
+function model.warm_build(built, old_scan, scan, overrides, speeds, no_void)
     local L = built and built.lp
     if (not L or not built.col_of or not old_scan) then
         return false, "no previous model"
@@ -1458,18 +1583,29 @@ function model.warm_build(built, old_scan, scan, overrides, speeds)
     if (scan.use_analyzer ~= built.use_analyzer) then
         return false, "analyzer setting"
     end
+    -- with "Restrict voiding" unchecked, voidable items change nothing in the model
+    local function same(a, b)
+        if (not no_void) then
+            a = a ~= "voidable" and a or nil
+            b = b ~= "voidable" and b or nil
+        end
+        return a == b
+    end
     for id, v in pairs(overrides) do
-        if (built.overrides[id] ~= v) then
+        if (not same(built.overrides[id], v)) then
             return false, "unlimited items"
         end
     end
     for id, v in pairs(built.overrides) do
-        if (overrides[id] ~= v) then
+        if (not same(overrides[id], v)) then
             return false, "unlimited items"
         end
     end
+    if ((built.no_void or false) ~= (no_void or false)) then
+        return false, "void all surplus"
+    end
 
-    local prep = model.prepare(scan, overrides, built.track_steam)
+    local prep = model.prepare(scan, overrides, built.track_steam, no_void)
     local need = prep.need_sorted
     if (#need ~= #built.need_sorted) then
         return false, "item balances"
@@ -1477,6 +1613,9 @@ function model.warm_build(built, old_scan, scan, overrides, speeds)
     for i, id in ipairs(need) do
         if (built.need_sorted[i] ~= id) then
             return false, "item balances"
+        end
+        if ((prep.equal and prep.equal[id]) ~= (built.equal and built.equal[id])) then
+            return false, "items that may be voided"
         end
     end
     local node_con = built.node_con
@@ -1632,7 +1771,8 @@ function model.warm_build(built, old_scan, scan, overrides, speeds)
 
     built.kept = prep.kept
     built.row_var, built.twin_var, built.col_of = row_var, twin_var, col_of
-    built.modes, built.defaults, built.nodes = prep.modes, prep.defaults, prep.nodes
+    built.modes, built.defaults, built.nodes, built.void = prep.modes, prep.defaults, prep.nodes, prep.void
+    built.overrides = copy_flat(overrides)
     built.caps, built.capped = nil, nil
     -- projects: the candidates (and their locked columns) still hold if what they depend on is
     -- the same; otherwise they are looked for again (the old columns stay locked)
@@ -1726,6 +1866,8 @@ end
 ---@field node Rates.Node
 ---@field mode "counted" | "free" | "ignored"
 ---@field default_mode string
+---@field void string? "default" | "override": may be made faster than it is used even with "Restrict voiding" on (model.prepare)
+---@field blocking number? "Restrict voiding" on and a target held back: what voiding this item would gain (math.huge: nothing in the chain uses it)
 ---@field needed number per second, used by the target chain at the chosen speeds
 ---@field made number per second, made at those rates (needed plus what comes along anyway)
 ---@field capacity number per second, what the buildings used to make it make at 100%
@@ -1742,6 +1884,7 @@ end
 ---@field scanned_entities integer
 ---@field planned_changes integer
 ---@field track_steam boolean
+---@field no_void boolean "Restrict voiding" was on
 ---@field row_x table<integer, number> scan row index -> buildings the plan runs (rows feeding the targets)
 ---@field row_have table<integer, number> scan row index -> buildings you have of it
 ---@field main_of table<integer, string> scan row index -> its main product
@@ -1764,7 +1907,7 @@ function model.results(built, scan, speeds)
         local e = items[id]
         if (not e) then
             e = { id = id, node = nodes[id].node, mode = modes[id], default_mode = built.defaults[id],
-                needed = 0, made = 0, capacity = 0 }
+                void = built.void and built.void[id], needed = 0, made = 0, capacity = 0 }
             items[id] = e
         end
         return e
@@ -1862,6 +2005,48 @@ function model.results(built, scan, speeds)
     for id, cap in pairs(built.caps or {}) do
         item(id).capacity = item(id).capacity + cap
     end
+    -- "Restrict voiding" on, with a target held back: the items that may not be voided and hold
+    -- it back. Those the chain makes but nothing in it uses, and those whose made = used balance
+    -- the plan pushes against (its slack at the bound, with a reduced cost that says voiding more
+    -- of it would gain something: free with the solve).
+    local held_back = false
+    for _, tg in ipairs(targets) do
+        if (tg.reached < 0.999) then
+            held_back = true
+        end
+    end
+    if (built.no_void and built.equal and held_back) then
+        local made_by, used_by = {}, {}
+        for _, ri in ipairs(built.kept) do
+            for _, a in ipairs(rows[ri].amounts) do
+                if (a.amount > 0) then
+                    made_by[a.id] = true
+                else
+                    used_by[a.id] = true
+                end
+            end
+        end
+        local d = st.d[1]
+        for id, _ in pairs(built.equal) do
+            local i = built.node_con[id]
+            local j = i and st.n + i
+            local value = nil
+            if (made_by[id] and not used_by[id]) then
+                value = math.huge
+            elseif (j and not st.pos[j] and st.at_upper[j] and d[j] < -BLOCKING_MIN) then
+                value = -d[j]
+            end
+            if (value) then
+                item(id).blocking = value
+            end
+        end
+    end
+    -- items marked voidable are listed even when the plan doesn't make or use them (Voidable section)
+    for id, v in pairs(built.void or {}) do
+        if (v == "override") then
+            item(id)
+        end
+    end
     -- what goes into an "any" node counts for the child that supplies it
     for _, tr in ipairs(built.transfers) do
         local x = lp.value(st, tr.var)
@@ -1885,7 +2070,7 @@ function model.results(built, scan, speeds)
             if (e.needed > 0) then
                 e.coverage = e.capacity / e.needed
             end
-            if (e.needed > 0 or e.made > 0) then
+            if (e.needed > 0 or e.made > 0 or e.blocking or e.void == "override") then
                 list[#list + 1] = e
             end
         end
@@ -1903,6 +2088,7 @@ function model.results(built, scan, speeds)
         scanned_entities = scan.scanned_entities,
         planned_changes = scan.planned_changes or 0,
         track_steam = built.track_steam,
+        no_void = built.no_void or false,
         row_x = row_x,
         row_have = row_have,
         main_of = main_of,
@@ -2316,6 +2502,28 @@ function model.screen(built, cands, scan)
             end
         end
     end
+    -- "Restrict voiding" on: a candidate making something the model has no balance for, and
+    -- that may not be voided, would void it
+    local function voids(c)
+        for _, am in ipairs(c.amounts) do
+            if (am.amount > 0 and not built.node_con[am.id] and built.modes[am.id] ~= "ignored"
+                    and not (built.void and built.void[am.id]) and not is_ignored_node(am.node, built.track_steam)
+                    and not voidable_node(am.node, scan.to_fuel or {})) then
+                return true
+            end
+        end
+        return false
+    end
+    -- An item the factory gets by script (Pyanodon's dig sites: creatures mine it and bring it
+    -- back) isn't something to make by a recipe: candidates that make it are never projects.
+    local function makes_scripted(c)
+        for _, am in ipairs(c.amounts) do
+            if (am.amount > 0 and scan.fake_items and scan.fake_items[am.id]) then
+                return true
+            end
+        end
+        return false
+    end
     local list = {}
     for ci, c in ipairs(cands) do
         local v, main, best, main_amount = 0, nil, -1, 0
@@ -2329,7 +2537,7 @@ function model.screen(built, cands, scan)
             end
         end
         local score = v - c.hassle
-        if (score > 1e-6) then
+        if (score > 1e-6 and not (built.no_void and voids(c)) and not makes_scripted(c)) then
             if (main and main_amount > 0) then
                 score = score * math.max(1, (new_made[main] or 0) / main_amount)
             end

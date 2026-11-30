@@ -2,6 +2,7 @@ local gui = require("scripts.gui")
 local model = require("scripts.model")
 local detail = require("scripts.detail")
 local lp = require("scripts.lp")
+local search = require("scripts.search")
 local handler = require("__core__.lualib.event_handler")
 local flib_gui = require("__flib__.gui")
 local entity_tracker = require("__sw-entity-tracker__.interface")
@@ -72,7 +73,7 @@ local function start_solve(player, from)
     local built
     s.refresh_how = "cold"
     if (from and from.built and from.built.epoch == (storage.cold_epoch or 0)) then
-        local ok, why = model.warm_build(from.built, from.scan, s.scan, s.overrides, s.speeds)
+        local ok, why = model.warm_build(from.built, from.scan, s.scan, s.overrides, s.speeds, s.no_void)
         s.refresh_how = why
         if (ok) then
             built = from.built
@@ -81,7 +82,7 @@ local function start_solve(player, from)
         s.refresh_how = "research or settings changed"
     end
     if (not built) then
-        built = model.build(s.scan, s.overrides, true, s.speeds)
+        built = model.build(s.scan, s.overrides, true, s.speeds, nil, s.no_void)
         built.epoch = storage.cold_epoch or 0
     end
     s.built = built
@@ -301,14 +302,15 @@ gui.callbacks.reset = function(player)
 end
 
 --- Either Apply button: every change waiting goes in, in one scan or solve. Right-clicked items
---- switch between unlimited (not traced to where they come from) and counted.
+--- get their new state: counted, voidable (with "Restrict voiding" on) or unlimited (not traced
+--- to where they come from).
 ---@param speeds table<string, number> target group key -> new speed
----@param items table<string, true> node ids to switch
+---@param items table<string, string|false> node id -> its new override ("ignored" | "voidable"), false: counted
 ---@param targets boolean the targets changed: scan again
 gui.callbacks.apply_all = function(player, speeds, items, targets)
     local s = gui.get_storage(player)
-    for node_id in pairs(items) do
-        s.overrides[node_id] = (not s.overrides[node_id]) and "ignored" or nil
+    for node_id, v in pairs(items) do
+        s.overrides[node_id] = v or nil
     end
     if (not targets and not next(items)) then
         set_speeds(player, speeds) -- speeds alone can often continue from the last answer
@@ -427,7 +429,12 @@ script.on_event({
     defines.events.on_player_alt_reverse_selected_area,
 }, on_player_selected_area)
 
+-- names in each player's language for the Items pane's search (scripts/search.lua)
+script.on_event(defines.events.on_string_translated, search.on_string_translated)
+script.on_event({ defines.events.on_player_joined_game, defines.events.on_player_locale_changed }, search.on_player_joined_game)
+
 script.on_event(defines.events.on_tick, function(e)
+    search.on_tick(e)
     if (not storage.players) then
         return
     end
@@ -653,6 +660,7 @@ end)
 
 script.on_configuration_changed(function()
     bump_cold_epoch()
+    search.on_configuration_changed()
     if (storage.players) then
         for _, player in pairs(game.players) do
             gui.force_close(player)
@@ -660,13 +668,15 @@ script.on_configuration_changed(function()
         -- scans hold prototypes and node ids that may be stale after mod changes
         for _, s in pairs(storage.players) do
             s.scan, s.built, s.solved, s.result, s.gui, s.prod_job, s.proj_job = nil, nil, nil, nil, nil, nil, nil
+            s.make_more, s.void_section = nil, nil
             -- without a scan a stopped window would show no targets: scan again on open
             s.stopped = nil
             -- left over from 0.1.x
             s.plan, s.tplan, s.refine, s.must_run, s.pending_must = nil, nil, nil, nil, nil
-            -- "unlimited" is the only item override left ("free" was its old name)
+            -- item overrides: "ignored" (unlimited; "free" was its old name) and "voidable"
             for id, mode in pairs(s.overrides or {}) do
-                s.overrides[id] = (mode == "free" or mode == "ignored") and "ignored" or nil
+                s.overrides[id] = (mode == "free" or mode == "ignored") and "ignored"
+                    or (mode == "voidable" and "voidable") or nil
             end
         end
     end

@@ -2,6 +2,7 @@ local flib_gui = require("__flib__.gui")
 local api = require("__sw-rates-lib__.api-usage")
 local detail = require("scripts.detail")
 local model = require("scripts.model")
+local search = require("scripts.search")
 
 local gui = {
     events = {},
@@ -25,14 +26,21 @@ local main_window_name = "bottleneck-calc-extreme_wnd_main"
 ---@field proj_job? table projects being tried on the solved model (model.whatif_step); paused while their pane is closed
 ---@field projects_open? true the projects pane is shown (Recommend projects); they are only worked out while it is
 ---@field projects_details? true the projects pane shows each project's building changes with their numbers
+---@field items_expanded? true the Items pane lists every item, past the "Maximum rows per section" setting
+---@field items_search_open? true the Items pane's search box is shown
+---@field items_filter? string what is typed in it: only items whose name contains it are listed
+---@field void_changes? table<string, string|false> voidable switches that took effect at once ("Restrict voiding" unchecked): node id -> its override before (false: none). Apply redraws the Items pane so they move sections; undo takes them back
+---@field make_more? { result: BCE.Result, index: table<string, integer[]>?, tips: table<string, LocalisedString|false>, short: table<string, true> } "Make more with" tooltips of one result (make_more_of): built once per item and kept until a new result
+---@field void_section? table<string, true> items listed under Voidable, fixed at each full render (gui.render) so a right-click doesn't move rows
 ---@field detail_item? string node id of the item report shown under the targets
 ---@field detail_missing? { type: string, name: string } picked for the report, but not on the surface
 ---@field detail_history? { list: { id: string?, missing: { type: string, name: string }? }[], pos: integer } reports viewed, for back and forward
 ---@field jump? { ri: integer, i: integer } last building jumped to from the item report
 ---@field highlights? LuaRenderObject[] green boxes around the buildings jumped to
 ---@field overrides table<string, string>
----@field pending_items? table<string, true> items right-clicked to switch between counted and unlimited, waiting for the Items pane's Apply
+---@field pending_items? table<string, string|false> items right-clicked, waiting for the Items pane's Apply: node id -> its new override ("ignored" | "voidable"), false: counted
 ---@field speeds table<string, number>
+---@field no_void? true "Restrict voiding" is checked: only some items may be made faster than they are used
 ---@field ignore_close_tick? integer
 
 ---@class BCE.GuiElements
@@ -60,6 +68,9 @@ local main_window_name = "bottleneck-calc-extreme_wnd_main"
 ---@field button_items_apply LuaGuiElement
 ---@field button_projects_close LuaGuiElement
 ---@field button_projects_details LuaGuiElement
+---@field button_items_expand LuaGuiElement
+---@field button_items_search LuaGuiElement
+---@field textfield_items_search LuaGuiElement
 ---@field flow_right LuaGuiElement
 ---@field button_pick_tool LuaGuiElement?
 ---@field button_add_consumers LuaGuiElement
@@ -219,6 +230,65 @@ local function on_recommend_projects_click(e)
     gui.callbacks.open_projects(game.get_player(e.player_index) --[[@as LuaPlayer]])
 end
 
+local draw_items ---@type fun(player: LuaPlayer, s: BCE.PlayerStorage, result: BCE.Result)
+
+--- The search box's look: shown with an orange button while open, as in the train overview.
+---@param s BCE.PlayerStorage
+local function update_items_search(s)
+    local ui = s.gui
+    if (not (ui and ui.wnd_main.valid and ui.button_items_search)) then
+        return
+    end
+    local open = s.items_search_open == true
+    ui.textfield_items_search.visible = open
+    ui.button_items_search.style = open and "flib_selected_frame_action_button" or "frame_action_button"
+end
+
+---@param e EventData.on_gui_click
+local function on_items_search_click(e)
+    local player = game.get_player(e.player_index) --[[@as LuaPlayer]]
+    local s = gui.get_storage(player)
+    s.items_search_open = (not s.items_search_open) or nil
+    update_items_search(s)
+    local field = s.gui.textfield_items_search
+    if (s.items_search_open) then
+        field.focus()
+        field.select_all()
+    elseif (s.items_filter) then
+        -- closing the search shows every item again
+        s.items_filter = nil
+        field.text = ""
+        if (s.result and not s.built) then
+            draw_items(player, s, s.result)
+        end
+    end
+end
+
+---@param e EventData.on_gui_text_changed
+local function on_items_search_changed(e)
+    local player = game.get_player(e.player_index) --[[@as LuaPlayer]]
+    local s = gui.get_storage(player)
+    local text = string.lower(e.element.text):gsub("^%s+", ""):gsub("%s+$", "")
+    local filter = text ~= "" and text or nil
+    if (filter == s.items_filter) then
+        return
+    end
+    s.items_filter = filter
+    if (s.result and not s.built) then
+        draw_items(player, s, s.result)
+    end
+end
+
+---@param e EventData.on_gui_click
+local function on_items_expand_click(e)
+    local player = game.get_player(e.player_index) --[[@as LuaPlayer]]
+    local s = gui.get_storage(player)
+    s.items_expanded = (not s.items_expanded) or nil
+    if (s.result and not s.built) then
+        draw_items(player, s, s.result)
+    end
+end
+
 ---@param e EventData.on_gui_click
 local function on_projects_details_click(e)
     local player = game.get_player(e.player_index) --[[@as LuaPlayer]]
@@ -267,27 +337,172 @@ local function on_consumers_elem_changed(e)
     end
 end
 
---- Style and tooltip of an item icon that can be switched between counted and unlimited: grey
---- counted, green unlimited, yellow while a switch waits for Apply.
+--- "Restrict voiding" of the results being drawn (gui.render), for the item icons.
+local render_no_void = false
+--- The Items pane is expanded (gui.render): every item, no rows cut off.
+local render_all_rows = false
+--- The player storage draw_items is drawing for (its item icons read their Make more tooltips).
+local render_s = nil ---@type BCE.PlayerStorage?
+--- The search box cuts the Items pane's lists (draw_items).
+local render_filtered = false
+--- The "Restrict voiding" checkbox's state, until the first section title of draw_items takes it.
+local render_checkbox = nil ---@type boolean?
+
+--- An item's override as the results have it: "ignored" (unlimited), "voidable" or nil (counted).
+---@param e BCE.Item
+---@return string?
+local function item_override(e)
+    if (e.mode ~= "counted") then
+        return "ignored"
+    end
+    return e.void == "override" and "voidable" or nil
+end
+
+--- Where a right-click takes an item: counted, then voidable (with "Restrict voiding" on, for an
+--- item that may not be voided otherwise), then unlimited, then counted again.
+---@param e BCE.Item
+---@param from string|false|nil its override now (false or nil: counted)
+---@param no_void boolean
+---@return string|false
+local function next_override(e, from, no_void)
+    if (from == "ignored") then
+        return false
+    end
+    -- offered with "Restrict voiding" off too: when it is on, blocked items aren't listed to right-click
+    if (not from and e.void ~= "default") then
+        return "voidable"
+    end
+    return "ignored"
+end
+
+--- Style and tooltip of an item icon a right-click switches: grey counted, blue voidable, green
+--- unlimited, yellow while a switch waits for Apply.
 ---@param e BCE.Item
 ---@param own LocalisedString? the item's own tooltip
----@param pending boolean? right-clicked, waiting for Apply
+---@param pending string|false|nil its override once applied (nil: nothing waiting)
+---@param no_void boolean "Restrict voiding" is on
+---@param more LocalisedString? its "Make more with" (make_more_of)
 ---@return string style
 ---@return LocalisedString tooltip
-local function item_button_look(e, own, pending)
-    local counted = e.mode == "counted"
-    local style = pending and "flib_slot_button_yellow"
-        or (counted and "flib_slot_button_default" or "flib_slot_button_green")
-    local action
-    if (pending) then
-        action = counted and "gui.bottleneck-calc-extreme-item-pending-unlimited"
-            or "gui.bottleneck-calc-extreme-item-pending-count"
+local function item_button_look(e, own, pending, no_void, more)
+    local cur = item_override(e)
+    local style, text
+    if (pending ~= nil) then
+        style = "flib_slot_button_yellow"
+        local nxt = next_override(e, pending, no_void)
+        local next_key = ((nxt or nil) == cur and "item-next-keep") or (nxt == "ignored" and "item-next-unlimited")
+            or (nxt == "voidable" and "item-next-voidable") or "item-next-count"
+        local key = (pending == "ignored" and "item-pending-unlimited") or (pending == "voidable" and "item-pending-voidable")
+            or "item-pending-count"
+        text = { "", { "gui.bottleneck-calc-extreme-" .. key }, " ", { "gui.bottleneck-calc-extreme-item-pending-next", { "gui.bottleneck-calc-extreme-" .. next_key } } }
     else
-        action = counted and "gui.bottleneck-calc-extreme-item-click-unlimited"
-            or "gui.bottleneck-calc-extreme-item-click-count"
+        style = (cur == "ignored" and "flib_slot_button_green") or (cur == "voidable" and "flib_slot_button_blue")
+            or "flib_slot_button_default"
+        local nxt = next_override(e, cur, no_void)
+        local key = (nxt == "ignored" and "item-click-unlimited") or (nxt == "voidable" and "item-click-voidable")
+            or "item-click-count"
+        -- allowing voiding waits for Apply only when it changes the report (box unchecked)
+        local hint = nxt == "voidable" and { no_void and "gui.bottleneck-calc-extreme-item-click-apply-hint"
+            or "gui.bottleneck-calc-extreme-item-click-now" } or ""
+        text = { "", cur == "voidable" and { "gui.bottleneck-calc-extreme-item-voidable" } or "", cur == "voidable" and "\n\n" or "",
+            { "gui.bottleneck-calc-extreme-" .. key }, nxt == "voidable" and " " or "", hint }
     end
-    return style, { "", own or "", (own and "\n\n" or ""), { action },
+    return style, { "", own or "", (own and "\n\n" or ""), more or "", more and "\n\n" or "", text,
         "\n", { "gui.bottleneck-calc-extreme-item-right-click" } }
+end
+
+--- Rows a Make more tooltip lists before "and N more".
+local MAKE_MORE_ROWS = 8
+
+--- A short item's "Make more with": every building group making it that the plan adds buildings
+--- to (the item report's "new" column), and how many other groups make it without help.
+---@param s BCE.PlayerStorage
+---@param cache table s.make_more
+---@param id string
+---@return LocalisedString?
+local function make_more_tooltip(s, cache, id)
+    local result = cache.result
+    local rows = s.scan and s.scan.rows
+    if (not (rows and result.row_x and result.row_extra)) then
+        return nil
+    end
+    -- item -> the plan's groups making it: one pass over the groups per result, on first use
+    local index = cache.index
+    if (not index) then
+        index = {}
+        for ri, _ in pairs(result.row_x) do
+            local row = rows[ri]
+            if (row and not row.is_target) then
+                for _, a in ipairs(row.amounts) do
+                    if (a.amount > 0) then
+                        local list = index[a.id]
+                        if (not list) then
+                            list = {}
+                            index[a.id] = list
+                        end
+                        list[#list + 1] = ri
+                    end
+                end
+            end
+        end
+        cache.index = index
+    end
+    local adds, others = {}, 0
+    for _, ri in ipairs(index[id] or {}) do
+        local x = result.row_extra[ri]
+        if (x and x > 1e-3) then
+            adds[#adds + 1] = { row = rows[ri], x = x, ri = ri }
+        else
+            others = others + 1
+        end
+    end
+    if (#adds == 0) then
+        return nil
+    end
+    table.sort(adds, function(a, b)
+        if (a.x ~= b.x) then return a.x > b.x end
+        return a.ri < b.ri
+    end)
+    local lines = { "", { "gui.bottleneck-calc-extreme-make-more" } }
+    for k, add in ipairs(adds) do
+        if (k > MAKE_MORE_ROWS) then
+            lines[#lines + 1] = { "", "\n", { "gui.bottleneck-calc-extreme-make-more-rest", tostring(#adds - MAKE_MORE_ROWS) } }
+            break
+        end
+        local conf = add.row.conf
+        if (conf and conf.type == "meta" and conf.children and conf.children[1]) then
+            conf = conf.children[1]
+        end
+        local recipe, resource, entity = conf and conf.recipe, conf and conf.resource, conf and conf.entity
+        local icon = (recipe and "[recipe=" .. recipe.name .. "]") or (resource and "[entity=" .. resource.name .. "]") or ""
+        local building = entity and ("[entity=" .. entity.name .. "]") or ""
+        local name = (recipe and recipe.localised_name) or (resource and resource.localised_name)
+            or (entity and entity.localised_name) or "?"
+        lines[#lines + 1] = { "", "\n", icon, " ", building, " ", name, string.format(", +%.1f", add.x) }
+    end
+    if (others > 0) then
+        lines[#lines + 1] = { "", "\n", { "gui.bottleneck-calc-extreme-make-more-others", tostring(others) } }
+    end
+    return lines
+end
+
+--- A short item's "Make more with", built the first time its icon is drawn (only rows that get
+--- drawn, so not past the row limit or the search) and kept for this result: search, expand and
+--- right-clicks redraw from the cache. Factorio has no event for a tooltip being shown.
+---@param s BCE.PlayerStorage?
+---@param e BCE.Item
+---@return LocalisedString?
+local function make_more_of(s, e)
+    local cache = s and s.make_more
+    if (not (cache and cache.short[e.id])) then
+        return nil
+    end
+    local tip = cache.tips[e.id]
+    if (tip == nil) then
+        tip = make_more_tooltip(s --[[@as BCE.PlayerStorage]], cache, e.id) or false
+        cache.tips[e.id] = tip
+    end
+    return tip or nil
 end
 
 --- The item's own tooltip, as its icon gets it.
@@ -306,14 +521,14 @@ local function update_items_apply_buttons(s)
     if (not (ui and ui.wnd_main.valid and ui.button_items_apply)) then
         return
     end
-    local waiting = s.pending_items ~= nil and s.built == nil
+    local waiting = (s.pending_items ~= nil or s.void_changes ~= nil) and s.built == nil
     ui.button_items_apply.visible = waiting
     ui.button_items_undo.visible = waiting
 end
 
---- Item icons: click shows its report under the targets; right-click marks the item to switch
---- between counted and unlimited, which waits for the Items pane's Apply (right-click again to
---- take the mark off).
+--- Item icons: click shows its report under the targets; right-click marks the item for its next
+--- state (next_override), which waits for the Items pane's Apply (right-clicking on through the
+--- states back to the one it has takes the mark off).
 ---@param e EventData.on_gui_click
 local function on_item_button_click(e)
     local node_id = e.element.tags.node_id --[[@as string?]]
@@ -327,16 +542,47 @@ local function on_item_button_click(e)
     elseif (e.button == defines.mouse_button_type.right and e.element.tags.can_toggle
         and not s.built and s.result) then
         -- not while solving (the last results stay visible while a speed change is worked out)
-        local pending = s.pending_items or {}
-        pending[node_id] = (not pending[node_id]) or nil
-        s.pending_items = next(pending) and pending or nil
-        -- restyled in place: drawing the items again would scroll the list back to the top
-        for _, item in ipairs(s.result.items) do
-            if (item.id == node_id) then
-                e.element.style, e.element.tooltip = item_button_look(item, item_own_tooltip(item), pending[node_id])
+        local item
+        for _, it in ipairs(s.result.items) do
+            if (it.id == node_id) then
+                item = it
                 break
             end
         end
+        if (not item) then
+            return
+        end
+        local no_void = s.result.no_void == true
+        local pending = s.pending_items or {}
+        local cur = item_override(item)
+        local from = pending[node_id]
+        if (from == nil) then
+            from = cur
+        end
+        local nxt = next_override(item, from, no_void)
+        if (not no_void and nxt ~= "ignored" and cur ~= "ignored") then
+            -- With "Restrict voiding" unchecked, counted and voidable give the same report: the
+            -- switch takes effect right away (the next Refresh starts from it). Apply and undo
+            -- still show: Apply moves the item to its section, undo takes the switch back.
+            local changes = s.void_changes or {}
+            if (changes[node_id] == nil) then
+                changes[node_id] = cur or false
+            elseif ((changes[node_id] or nil) == (nxt or nil)) then
+                changes[node_id] = nil
+            end
+            s.void_changes = next(changes) and changes or nil
+            s.overrides[node_id] = nxt or nil
+            item.void = (nxt == "voidable" and "override") or (item.void ~= "override" and item.void) or nil
+            pending[node_id] = nil
+        elseif ((nxt or nil) == cur) then
+            pending[node_id] = nil
+        else
+            pending[node_id] = nxt
+        end
+        s.pending_items = next(pending) and pending or nil
+        -- restyled in place: drawing the items again would scroll the list back to the top
+        e.element.style, e.element.tooltip = item_button_look(item, item_own_tooltip(item), pending[node_id], no_void,
+            make_more_of(s, item))
         update_items_apply_buttons(s)
     end
 end
@@ -344,14 +590,16 @@ end
 --- Restyles the item icons in a list of elements and everything under them (after undo).
 ---@param elem LuaGuiElement
 ---@param by_id table<string, BCE.Item>
-local function restyle_item_icons(elem, by_id)
+---@param no_void boolean "Restrict voiding" was on for these results
+---@param s BCE.PlayerStorage
+local function restyle_item_icons(elem, by_id, no_void, s)
     for _, child in ipairs(elem.children) do
         local id = child.type == "sprite-button" and child.tags.can_toggle and child.tags.node_id
         local item = id and by_id[id --[[@as string]]]
         if (item) then
-            child.style, child.tooltip = item_button_look(item, item_own_tooltip(item), false)
+            child.style, child.tooltip = item_button_look(item, item_own_tooltip(item), nil, no_void, make_more_of(s, item))
         elseif (#child.children > 0) then
-            restyle_item_icons(child, by_id)
+            restyle_item_icons(child, by_id, no_void, s)
         end
     end
 end
@@ -361,18 +609,26 @@ end
 local function on_items_undo_click(e)
     local player = game.get_player(e.player_index) ---@cast player -nil
     local s = gui.get_storage(player)
-    local pending = s.pending_items
-    s.pending_items = nil
+    local pending, changes = s.pending_items, s.void_changes
+    s.pending_items, s.void_changes = nil, nil
     update_items_apply_buttons(s)
+    -- voidable switches that took effect at once go back too
+    for id, before in pairs(changes or {}) do
+        s.overrides[id] = before or nil
+    end
     local ti = s.gui and s.gui.table_items
-    if (pending and s.result and ti and ti.valid) then
+    if ((pending or changes) and s.result and ti and ti.valid) then
         local by_id = {}
         for _, item in ipairs(s.result.items) do
-            if (pending[item.id]) then
+            local before = changes and changes[item.id]
+            if (before ~= nil) then
+                item.void = (before == "voidable" and "override") or (item.void ~= "override" and item.void) or nil
+            end
+            if ((pending and pending[item.id] ~= nil) or before ~= nil) then
                 by_id[item.id] = item
             end
         end
-        restyle_item_icons(ti, by_id)
+        restyle_item_icons(ti, by_id, s.result.no_void == true, s)
     end
 end
 
@@ -492,6 +748,8 @@ end
 function gui.discard_pending(s)
     s.pending_speeds = nil
     s.pending_items = nil
+    -- (voidable switches that took effect stay; the new report draws them in their sections)
+    s.void_changes = nil
     if (s.scanned_targets and next(s.scanned_targets)) then
         restore_scanned_targets(s)
     end
@@ -522,7 +780,15 @@ local function on_apply_click(e)
         return -- the buttons are hidden while solving; this is only a safeguard
     end
     local speeds, items, targets = s.pending_speeds, s.pending_items, targets_dirty(s)
+    local moved = s.void_changes ~= nil
+    s.void_changes = nil
     if (not (speeds or items or targets)) then
+        -- only voidable switches that took effect at once: draw the Items pane again, so they
+        -- move to their sections (no new report needed)
+        if (moved and s.result) then
+            update_items_apply_buttons(s)
+            gui.render(player, s.result)
+        end
         return
     end
     s.pending_speeds, s.pending_items = nil, nil
@@ -597,6 +863,9 @@ flib_gui.add_handlers({
     on_recommend_projects_click = on_recommend_projects_click,
     on_projects_close_click = on_projects_close_click,
     on_projects_details_click = on_projects_details_click,
+    on_items_expand_click = on_items_expand_click,
+    on_items_search_click = on_items_search_click,
+    on_items_search_changed = on_items_search_changed,
     on_pick_tool_click = on_pick_tool_click,
     on_item_button_click = on_item_button_click,
     on_consumers_elem_changed = on_consumers_elem_changed,
@@ -639,10 +908,22 @@ local function pane(caption, content, help, name, fill, buttons, scroll_name)
         type = "frame",
         style = "subheader_frame",
         label,
-        { type = "empty-widget", style = "flib_horizontal_pusher" },
     }
+    -- buttons marked bce_left go right after the title, the rest to the right edge
     for _, b in ipairs(buttons or {}) do
-        subheader[#subheader + 1] = b
+        if (b.bce_left) then
+            b.bce_left = nil
+            b.bce_right_done = true
+            subheader[#subheader + 1] = b
+        end
+    end
+    subheader[#subheader + 1] = { type = "empty-widget", style = "flib_horizontal_pusher" }
+    for _, b in ipairs(buttons or {}) do
+        if (b.bce_right_done) then
+            b.bce_right_done = nil
+        else
+            subheader[#subheader + 1] = b
+        end
     end
     return {
         type = "frame",
@@ -668,8 +949,8 @@ end
 ---@return BCE.GuiElements
 function gui.build(player)
     local s = gui.get_storage(player)
-    -- button_items_apply: a window from an older version of the mod gets rebuilt
-    if (s.gui and s.gui.wnd_main.valid and s.gui.button_items_apply) then
+    -- button_items_search: a window from an older version of the mod gets rebuilt
+    if (s.gui and s.gui.wnd_main.valid and s.gui.button_items_search) then
         return s.gui
     end
     local existing = player.gui.screen[main_window_name]
@@ -751,27 +1032,58 @@ function gui.build(player)
                 font_color = { 1, 1, 1 }, hovered_font_color = { 0, 0, 0 }, clicked_font_color = { 0, 0, 0 } },
             handler = { [defines.events.on_gui_click] = on_recommend_projects_click },
         },
-        -- right-clicked items wait for these, like the targets' changes wait for their Apply
+        -- right-clicked items wait for these, like the targets' changes wait for their Apply: right
+        -- of the title and in the same light buttons, so they're hard to miss
         {
             type = "sprite-button",
             name = "button_items_undo",
-            style = "frame_action_button",
-            sprite = "utility/reset_white",
+            style = "tool_button",
+            sprite = "utility/reset",
             tooltip = { "gui.bottleneck-calc-extreme-items-undo" },
             visible = false,
-            style_mods = { left_margin = 8 },
+            style_mods = { left_margin = 12, right_margin = 4 },
             mouse_button_filter = { "left" },
             handler = { [defines.events.on_gui_click] = on_items_undo_click },
+            bce_left = true,
         },
         {
-            type = "sprite-button",
+            type = "button",
             name = "button_items_apply",
-            style = "frame_action_button",
-            sprite = "utility/check_mark_white",
+            caption = { "gui.bottleneck-calc-extreme-apply-speeds" },
             tooltip = { "gui.bottleneck-calc-extreme-items-apply" },
             visible = false,
             mouse_button_filter = { "left" },
             handler = { [defines.events.on_gui_click] = on_apply_click },
+            bce_left = true,
+        },
+        {
+            type = "textfield",
+            name = "textfield_items_search",
+            style = "search_popup_textfield",
+            style_mods = { width = 120, left_margin = 8 },
+            text = s.items_filter or "",
+            visible = s.items_search_open == true,
+            tooltip = { "gui.bottleneck-calc-extreme-items-search-field" },
+            handler = { [defines.events.on_gui_text_changed] = on_items_search_changed },
+        },
+        {
+            type = "sprite-button",
+            name = "button_items_search",
+            style = s.items_search_open and "flib_selected_frame_action_button" or "frame_action_button",
+            sprite = "utility/search",
+            tooltip = { "gui.bottleneck-calc-extreme-items-search" },
+            style_mods = { left_margin = 4 },
+            mouse_button_filter = { "left" },
+            handler = { [defines.events.on_gui_click] = on_items_search_click },
+        },
+        {
+            type = "sprite-button",
+            name = "button_items_expand",
+            style = "frame_action_button",
+            sprite = "utility/expand",
+            tooltip = { "gui.bottleneck-calc-extreme-items-expand" },
+            mouse_button_filter = { "left" },
+            handler = { [defines.events.on_gui_click] = on_items_expand_click },
         },
     })
     items_pane.style_mods = { vertically_stretchable = true }
@@ -1343,7 +1655,7 @@ end
 ---@param e BCE.Item
 ---@param mark table? a regret mark cell (regret_mark), for short items
 ---@param name_width number? the name's width (default ITEM_NAME_WIDTH)
----@param pending table<string, true>? items right-clicked, waiting for Apply
+---@param pending table<string, string|false>? items right-clicked, waiting for Apply
 local function item_icon(e, mark, name_width, pending)
     pending = pending and pending[e.id]
     name_width = name_width or ITEM_NAME_WIDTH
@@ -1357,7 +1669,7 @@ local function item_icon(e, mark, name_width, pending)
         button.handler = { [defines.events.on_gui_click] = on_item_button_click }
         local own = data.button.tooltip ~= "" and data.button.tooltip or nil
         if (clickable) then
-            button.style, button.tooltip = item_button_look(e, own, pending)
+            button.style, button.tooltip = item_button_look(e, own, pending, render_no_void, make_more_of(render_s, e))
         else
             button.style_mods = { margin = 4 }
             button.tooltip = { "", own or "", (own and "\n\n" or ""),
@@ -1417,25 +1729,69 @@ local SURPLUS_COVERAGE = 1.25
 --- How many of the most over-covered items to list after the skipped ones.
 local SURPLUS_ROWS = 20
 
+---@param e EventData.on_gui_checked_state_changed
+local function on_void_surplus_changed(e)
+    local player = game.get_player(e.player_index) --[[@as LuaPlayer]]
+    gui.get_storage(player).no_void = e.element.state or nil
+    gui.callbacks.rescan(player, true)
+end
+
+--- A section's title. The first one drawn (draw_items) gets the "Restrict voiding" checkbox,
+--- right-aligned in its row.
+---@param parent LuaGuiElement
+---@param caption LocalisedString
+---@param help string
+local function section_header(parent, caption, help)
+    local label = header_def(caption, help)
+    local void_surplus = render_checkbox
+    if (void_surplus == nil) then
+        flib_gui.add(parent, label)
+        return
+    end
+    render_checkbox = nil
+    label.style_mods = nil
+    flib_gui.add(parent, {
+        type = "flow",
+        direction = "horizontal",
+        style_mods = { top_margin = 6, bottom_margin = 4, vertical_align = "center", horizontally_stretchable = true },
+        label,
+        { type = "empty-widget", style = "flib_horizontal_pusher" },
+        -- a separate label, so only the box itself reacts to the mouse
+        { type = "label", caption = { "gui.bottleneck-calc-extreme-void-surplus" },
+            tooltip = { "gui.bottleneck-calc-extreme-void-surplus-tooltip" } },
+        {
+            type = "checkbox",
+            state = void_surplus,
+            tooltip = { "gui.bottleneck-calc-extreme-void-surplus-tooltip" },
+            handler = { [defines.events.on_gui_checked_state_changed] = on_void_surplus_changed },
+        },
+    })
+end
+
 --- A section of items with their need and what can be made.
 ---@param parent LuaGuiElement
 ---@param caption LocalisedString
 ---@param help string
 ---@param list BCE.Item[]
 ---@param max_rows integer
----@param kind "short" | "enough" | "used"
+---@param kind "short" | "enough" | "used" | "unused" | "blocking" | "voidable"
 ---@param compact boolean only the difference column, and fewer rows
 ---@param regrets table<string, { project: BCE.Project, rank: integer }>? short items better handled by a project
----@param pending table<string, true>? items right-clicked, waiting for Apply
+---@param pending table<string, string|false>? items right-clicked, waiting for Apply
 local function item_section(parent, caption, help, list, max_rows, kind, compact, regrets, pending)
-    if (#list == 0) then
-        if (kind == "short") then
-            flib_gui.add(parent, header_def(caption, help))
-            flib_gui.add(parent, { type = "label", caption = { "gui.bottleneck-calc-extreme-no-shortages" } })
+    if (kind == "short") then
+        section_header(parent, caption, help)
+        if (#list == 0) then
+            if (not render_filtered) then
+                flib_gui.add(parent, { type = "label", caption = { "gui.bottleneck-calc-extreme-no-shortages" } })
+            end
+            return
         end
+    elseif (#list == 0) then
         return
+    else
+        section_header(parent, caption, help)
     end
-    flib_gui.add(parent, header_def(caption, help))
     if (compact and kind == "enough") then
         -- compact: only how many are close to their limit and how many have plenty
         local balanced = 0
@@ -1450,7 +1806,10 @@ local function item_section(parent, caption, help, list, max_rows, kind, compact
         end
         return
     end
-    local columns = (kind == "used" or compact) and 2 or 5
+    -- used and made under needed and can make (one line in the compact window)
+    local used_made = kind == "used" or kind == "unused" or kind == "voidable"
+    local two = kind == "blocking" or (used_made and compact)
+    local columns = (two or compact) and 2 or 5
     local name_width = compact and ITEM_NAME_WIDTH + COMPACT_SHIFT or nil
     local function new_table()
         local tbl = parent.add({ type = "table", column_count = columns })
@@ -1474,6 +1833,17 @@ local function item_section(parent, caption, help, list, max_rows, kind, compact
                 cell({ "gui.bottleneck-calc-extreme-col-difference" }, 3, grey()) })
             return
         end
+        if (used_made) then
+            -- used under needed, made under can make
+            flib_gui.add(t, {
+                { type = "label", caption = "" },
+                cell({ "gui.bottleneck-calc-extreme-col-used" }, 1, grey()),
+                cell({ "gui.bottleneck-calc-extreme-col-made" }, 2, grey()),
+                cell("", 3),
+                cell("", 4),
+            })
+            return
+        end
         local coverage = cell({ "gui.bottleneck-calc-extreme-col-coverage" }, 4, grey())
         coverage.tooltip = { "gui.bottleneck-calc-extreme-col-coverage-tooltip" }
         flib_gui.add(t, {
@@ -1487,10 +1857,30 @@ local function item_section(parent, caption, help, list, max_rows, kind, compact
     local tbl = new_table()
 
     local function add_row(t, e)
-        if (kind == "used") then
+        if (two) then
+            local caption
+            if (kind == "used") then
+                caption = { "gui.bottleneck-calc-extreme-row-used", amount(e, e.needed) }
+            elseif (kind == "unused") then
+                caption = { "gui.bottleneck-calc-extreme-row-made", amount(e, e.made) }
+            elseif (used_made) then
+                caption = (e.made < FLOW_TOL and e.needed < FLOW_TOL) and { "gui.bottleneck-calc-extreme-row-not-in-plan" }
+                    or { "gui.bottleneck-calc-extreme-row-made-used", amount(e, e.made), amount(e, e.needed) }
+            else
+                caption = { e.blocking == math.huge and "gui.bottleneck-calc-extreme-row-blocking-unused"
+                    or "gui.bottleneck-calc-extreme-row-blocking" }
+            end
+            flib_gui.add(t, { item_icon(e, nil, name_width, pending), { type = "label", caption = caption } })
+            return
+        end
+        if (used_made) then
+            local out = kind == "voidable" and e.made < FLOW_TOL and e.needed < FLOW_TOL
             flib_gui.add(t, {
-                item_icon(e, nil, name_width, pending),
-                { type = "label", caption = { "gui.bottleneck-calc-extreme-row-used", amount(e, e.needed) } },
+                item_icon(e, nil, nil, pending),
+                cell(amount(e, e.needed), 1),
+                cell(amount(e, e.made), 2),
+                cell(out and { "gui.bottleneck-calc-extreme-row-not-in-plan" } or "", 3, { font_color = color_grey }),
+                cell("", 4),
             })
             return
         end
@@ -1518,10 +1908,12 @@ local function item_section(parent, caption, help, list, max_rows, kind, compact
     end
 
     -- Enough: the items close to running short, then (when there are many more) only the most
-    -- over-covered ones
+    -- over-covered ones. Expanded: every one.
     local shown_rows = math.min(#list, max_rows)
     local close = #list
-    if (kind == "short" and compact) then
+    if (render_all_rows) then
+        shown_rows = #list
+    elseif (kind == "short" and compact) then
         shown_rows = math.min(#list, COMPACT_SHORT_ROWS)
     elseif (kind == "enough") then
         close = 0
@@ -1533,7 +1925,7 @@ local function item_section(parent, caption, help, list, max_rows, kind, compact
             shown_rows = #list
         end
     end
-    if (kind ~= "used" and shown_rows > 0) then
+    if (not two and shown_rows > 0) then
         add_headers(tbl)
     end
     for i = 1, shown_rows do
@@ -1761,6 +2153,7 @@ flib_gui.add_handlers({
     on_detail_pick_changed = on_detail_pick_changed,
     on_detail_back_click = on_detail_back_click,
     on_detail_forward_click = on_detail_forward_click,
+    on_void_surplus_changed = on_void_surplus_changed,
 }, nil, "bce")
 
 --- Draw the targets again after a change that waits for Apply.
@@ -2225,16 +2618,21 @@ render_prod = function(s)
                     flib_gui.add(tbl, { icons, detail_gap(per_module), modules, status })
                 else
                     local makes = { type = "flow", style = "packed_horizontal_flow", style_mods = { vertical_align = "center" } }
-                    for k, pid in ipairs(r.products) do
-                        if (k > 4) then
-                            makes[#makes + 1] = { type = "label", caption = "…" }
-                            break
+                    local k = 0
+                    for _, pid in ipairs(r.products) do
+                        -- (an item neither made nor needed isn't in the results)
+                        if (items[pid]) then
+                            k = k + 1
+                            if (k > 4) then
+                                makes[#makes + 1] = { type = "label", caption = "…" }
+                                break
+                            end
+                            local button = detail_item_button(items[pid].node, pid, items[pid])
+                            if (pid == id) then
+                                button.style = "flib_slot_button_green"
+                            end
+                            makes[#makes + 1] = button
                         end
-                        local button = detail_item_button(items[pid].node, pid, items[pid])
-                        if (pid == id) then
-                            button.style = "flib_slot_button_green"
-                        end
-                        makes[#makes + 1] = button
                     end
                     flib_gui.add(tbl, { icons, detail_gap({ type = "label", caption = amt(r.draw) }),
                         { type = "label", caption = amt(r.saves) }, per_module, modules, status, makes })
@@ -2545,7 +2943,16 @@ render_detail = function(parent, s, result)
                         style_mods = { height = 32, vertical_align = "center" } }, " ")
                     break
                 end
-                add_step(items[step.id])
+                -- an item neither made nor needed isn't in the results (with "Restrict voiding"
+                -- on, a blocked chain): shown without a coverage
+                local e = items[step.id]
+                local node = not e and s.solved and s.solved.nodes and s.solved.nodes[step.id]
+                if (node) then
+                    e = { id = step.id, node = node.node }
+                end
+                if (e) then
+                    add_step(e)
+                end
             elseif (step.row) then
                 local icon = create_node_icon(api.configuration.gui_recipe(step.row.conf), nil, recipe_pipette(step.row.conf))
                 if (icon[1]) then
@@ -2906,12 +3313,91 @@ function gui.render(player, result)
     if (ui.table_items) then
         ui.table_items.clear()
     end
-    local max_rows = settings.get_player_settings(player)["bottleneck-calc-extreme-max-rows"].value --[[@as integer]]
-
-    local short, enough, inputs, unlimited = {}, {}, {}, {}
+    -- who is listed under Voidable: set here (a new answer, the window opened or rebuilt), not on
+    -- each right-click, so rows don't jump between sections while you mark them
+    s.void_section = {}
     for _, e in ipairs(result.items) do
-        if (e.needed < FLOW_TOL) then
-            -- only made (a byproduct nothing here uses), or solver noise
+        if (e.void == "override" and e.mode == "counted") then
+            s.void_section[e.id] = true
+        end
+    end
+    -- short as the Short section counts it (voidable items are listed under Voidable only)
+    local short = {}
+    for _, e in ipairs(result.items) do
+        if (e.needed >= FLOW_TOL and e.mode == "counted" and e.coverage < 1 - 1e-6 and not s.void_section[e.id]) then
+            short[#short + 1] = e
+        end
+    end
+    table.sort(short, function(a, b)
+        if (a.coverage ~= b.coverage) then return a.coverage < b.coverage end
+        return a.id < b.id
+    end)
+    ui.label_status.caption = status_caption(result, short, compact)
+
+    render_targets(player, s, ui)
+    render_projects(s)
+    render_detail(ui.table_detail, s, result)
+    draw_items(player, s, result)
+end
+
+--- Whether an item's name contains what is typed in the search box: its name in the player's
+--- language once translated (scripts/search.lua), or its internal name.
+---@param e BCE.Item
+---@param filter string lower case
+---@param names table<string, string>?
+---@return boolean
+local function item_matches(e, filter, names)
+    local node = e.node
+    local key
+    if (node.type == "item" and node.item) then
+        key = "item/" .. node.item.name
+    elseif (node.type == "fluid" and node.fluid) then
+        key = "fluid/" .. node.fluid.name
+    elseif (node.type == "any" and node.details and node.details.fluid) then
+        key = "fluid/" .. node.details.fluid.name
+    end
+    local translated = key and names and names[key]
+    if (translated and string.find(string.lower(translated), filter, 1, true)) then
+        return true
+    end
+    return string.find(string.lower(key or e.id), filter, 1, true) ~= nil
+end
+
+--- The Items pane alone: its sections, cut to the search box's text. Typing redraws only this.
+---@param player LuaPlayer
+---@param s BCE.PlayerStorage
+---@param result BCE.Result
+draw_items = function(player, s, result)
+    local ui = s.gui
+    local ti = ui and ui.table_items
+    if (not (ti and ti.valid)) then
+        if (ui) then
+            update_visibility(s)
+        end
+        return
+    end
+    ti.clear()
+    local compact = s.is_pinned == true
+    local max_rows = settings.get_player_settings(player)["bottleneck-calc-extreme-max-rows"].value --[[@as integer]]
+    local filter = s.items_filter
+    local names = filter and search.names(player.index) or nil
+
+    local short, enough, inputs, unlimited, unused, blocking, voidable = {}, {}, {}, {}, {}, {}, {}
+    local in_void = s.void_section or {}
+    for _, e in ipairs(result.items) do
+        if (filter and not item_matches(e, filter, names)) then
+            -- left out by the search box
+        elseif (in_void[e.id]) then
+            -- marked voidable: listed there only
+            voidable[#voidable + 1] = e
+        elseif (e.blocking and e.mode == "counted") then
+            blocking[#blocking + 1] = e
+        elseif (e.needed < FLOW_TOL) then
+            -- only made: a byproduct nothing here uses (counted ones are listed, to right-click),
+            -- or solver noise
+            if (e.made >= FLOW_TOL and e.mode == "counted") then
+                unused[#unused + 1] = e
+            end
         elseif (e.mode == "ignored") then
             unlimited[#unlimited + 1] = e
         elseif (e.mode == "free") then
@@ -2936,8 +3422,17 @@ function gui.render(player, result)
     end
     table.sort(inputs, by_type_then_amount)
     table.sort(unlimited, by_type_then_amount)
+    table.sort(voidable, function(a, b) return a.id < b.id end)
+    table.sort(unused, function(a, b)
+        if (a.made ~= b.made) then return a.made > b.made end
+        return a.id < b.id
+    end)
+    -- nothing in the chain uses it first, then what voiding it would gain
+    table.sort(blocking, function(a, b)
+        if (a.blocking ~= b.blocking) then return a.blocking > b.blocking end
+        return a.id < b.id
+    end)
 
-    ui.label_status.caption = status_caption(result, short, compact)
     local regrets = {} ---@type table<string, { project: BCE.Project, rank: integer }>
     if (result.projects and result.projects.list) then
         for _, e in ipairs(short) do
@@ -2948,19 +3443,39 @@ function gui.render(player, result)
         end
     end
 
-    render_targets(player, s, ui)
-    render_projects(s)
-    render_detail(ui.table_detail, s, result)
-
-    local ti = ui.table_items
-    if (not ti) then
-        update_visibility(s)
-        return
+    render_no_void = result.no_void == true
+    render_all_rows = s.items_expanded == true
+    render_filtered = filter ~= nil
+    render_checkbox = s.no_void == true
+    -- Make more tooltips: kept per result (a new result starts over); which items are short is
+    -- set per draw, the tooltips themselves only built as their rows get drawn (make_more_of)
+    local cache = s.make_more
+    if (not cache or cache.result ~= result) then
+        cache = { result = result, tips = {} }
+        s.make_more = cache
     end
+    cache.short = {}
+    for _, e in ipairs(short) do
+        cache.short[e.id] = true
+    end
+    render_s = s
+    local expand = ui.button_items_expand
+    if (expand and expand.valid) then
+        expand.sprite = render_all_rows and "utility/collapse" or "utility/expand"
+        expand.tooltip = { render_all_rows and "gui.bottleneck-calc-extreme-items-collapse"
+            or "gui.bottleneck-calc-extreme-items-expand" }
+    end
+    item_section(ti, { "gui.bottleneck-calc-extreme-blocking", tostring(#blocking) }, "blocking", blocking, max_rows, "blocking", compact, nil, s.pending_items)
     item_section(ti, { "gui.bottleneck-calc-extreme-short", tostring(#short) }, "short", short, max_rows, "short", compact, regrets, s.pending_items)
     item_section(ti, { "gui.bottleneck-calc-extreme-enough", tostring(#enough) }, "enough", enough, max_rows, "enough", compact, nil, s.pending_items)
+    item_section(ti, { "gui.bottleneck-calc-extreme-voidable", tostring(#voidable) }, "voidable", voidable, max_rows, "voidable", compact, nil, s.pending_items)
     item_section(ti, { "gui.bottleneck-calc-extreme-inputs" }, "inputs", inputs, max_rows, "used", compact, nil, s.pending_items)
     item_section(ti, { "gui.bottleneck-calc-extreme-unlimited" }, "unlimited", unlimited, max_rows, "used", compact, nil, s.pending_items)
+    item_section(ti, { "gui.bottleneck-calc-extreme-unused", tostring(#unused) }, "unused", unused, max_rows, "unused", compact, nil, s.pending_items)
+    if (filter and #short + #enough + #inputs + #unlimited + #unused + #blocking + #voidable == 0) then
+        flib_gui.add(ti, { type = "label", caption = { "gui.bottleneck-calc-extreme-items-no-match" },
+            style_mods = { font_color = color_grey, top_margin = 6 } })
+    end
     update_visibility(s)
 end
 
