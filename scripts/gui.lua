@@ -2226,6 +2226,20 @@ function gui.show_item_detail(player, id, missing, from_history)
     render_detail(s.gui.table_detail, s, s.result)
 end
 
+--- An item that may be voided (anyway, or because you marked it) and that is made faster than
+--- needed: its tooltip in the item report says Voidable, under its coverage.
+---@param item BCE.Item?
+---@return boolean
+local function voidable_surplus(item)
+    if (not (item and item.void)) then
+        return false
+    end
+    if (item.coverage) then
+        return item.coverage > 1
+    end
+    return (item.made or 0) > 0
+end
+
 --- Clickable item icon: opens that item's report.
 ---@param node Rates.Node
 ---@param id string
@@ -2255,6 +2269,9 @@ local function detail_item_button(node, id, item, extra)
     if (item and item.coverage) then
         line({ "gui.bottleneck-calc-extreme-detail-coverage", percent(item.coverage) })
     end
+    if (voidable_surplus(item)) then
+        line({ "gui.bottleneck-calc-extreme-detail-voidable" })
+    end
     line({ "gui.bottleneck-calc-extreme-detail-click-item" })
     return {
         type = "sprite-button",
@@ -2276,6 +2293,10 @@ local function detail_picker(value, item)
     local tip = { "" }
     if (item and item.coverage) then
         tip[#tip + 1] = { "gui.bottleneck-calc-extreme-detail-coverage", percent(item.coverage) }
+        tip[#tip + 1] = "\n"
+    end
+    if (voidable_surplus(item)) then
+        tip[#tip + 1] = { "gui.bottleneck-calc-extreme-detail-voidable" }
         tip[#tip + 1] = "\n"
     end
     tip[#tip + 1] = { value and "gui.bottleneck-calc-extreme-detail-pick-another" or "gui.bottleneck-calc-extreme-detail-pick" }
@@ -3394,8 +3415,9 @@ draw_items = function(player, s, result)
             blocking[#blocking + 1] = e
         elseif (e.needed < FLOW_TOL) then
             -- only made: a byproduct nothing here uses (counted ones are listed, to right-click),
-            -- or solver noise
-            if (e.made >= FLOW_TOL and e.mode == "counted") then
+            -- or solver noise. Items voidable anyway (fuels and the like) never stall anything:
+            -- left out, their tooltip in the item report says Voidable
+            if (e.made >= FLOW_TOL and e.mode == "counted" and e.void ~= "default") then
                 unused[#unused + 1] = e
             end
         elseif (e.mode == "ignored") then
