@@ -44,7 +44,7 @@ brings the plan back within the new limits). The answer is the same as working i
 scratch. It starts from scratch anyway after research or a change to the recipes you have
 unlocked (Pyanodon's TURD choices included), mod settings or mods, unlimited items or targets,
 when the factory needs an item it didn't before (or stops needing one), when a few hundred
-building groups changed at once, or when carrying on takes more than a quarter of the work of
+building groups changed at once, or when carrying on takes more than a tenth of the work of
 the last full analysis.
 
 - It uses the buildings you already have first, and only plans past them where it has to,
@@ -62,7 +62,9 @@ the last full analysis.
 - Power, fuel, heat and water at its default temperature are treated as unlimited, and so is
   what burning fuel leaves behind (ash, spent fuel cells). Steam, hot water and waste a recipe
   makes are counted like any other item. Fuels made for one kind of building (drill heads, fuel
-  rods) are counted too.
+  rods) are counted too, with the used-up cells they leave, and so is a fluid a building runs on
+  for its heat (a turbine's steam, a Pyanodon's reactor's plutonium dioxide): select a turbine as
+  a target at a low speed to put the cost of your power into the plan.
 - Items that come from outside (deliveries, hand-feeding, nexelit ore from dig sites) are capped
   at what came in during the last hour.
 - Pyanodon's mega-farms: each launch uses a replicator and grows the crop on the 23 x 23 tiles in

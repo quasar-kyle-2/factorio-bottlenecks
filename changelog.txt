@@ -1,4 +1,48 @@
 ---------------------------------------------------------------------------------------------------
+Version: 2.1.1
+Date: 2026-12-03
+  Features:
+    - Steam engines and turbines selected as targets now take in steam at the speed you set, and
+      the plan has to make that steam, so you can count power generation among your factory's
+      targets (a rough speed is fine). Pyanodon's nuclear reactors likewise take in their hot uf6
+      or plutonium dioxide. Before, these fluids were free. Fuels that get burned (coal, gas,
+      kerosene) are still free
+    - When more than one production chain can feed your generators, the plan picks whichever
+      costs least, which may not be the one you rely on for power. To tie your generators to a
+      particular chain, also select the building at the start of that chain as a target, at a
+      speed that roughly covers your generators. That building now runs anyway, so the plan
+      will usually take the fuel from it. For example, in Pyanodon's, if 5000-degree hot molten
+      salt from MOX reactors is your main source of power, select a MOX reactor and the steam
+      turbines it leads to
+  Changes:
+    - Used-up fuel cells and other leftovers of special fuels (the ones traced as inputs) now come
+      only from buildings burning that fuel. Before, a recipe could use them for free when nothing
+      in your factory made them. With "Restrict voiding" on they may pile up unused only when
+      no recipe you have unlocked can recycle them
+    - Refresh gives up on carrying on from the last analysis and starts from scratch sooner:
+      once it takes a tenth of the work of the last full analysis, instead of a quarter. It also
+      starts from scratch sooner when much of the factory changed since the last analysis
+    - While Refresh carries on from the last analysis, the progress text says "Trying partial
+      refresh...", so the bar starting again from 0 when it falls back to a full analysis makes
+      sense
+    - Projects: a full green bar in the "Saves" column now takes at least 4% of the plan's build
+      cost (was 2%), and in the running cost column at least 2% of the plan's running cost (was
+      1%), so small savings show shorter bars
+  Bugfixes:
+    - With "Restrict voiding" on, a large factory's analysis could break down partway through:
+      targets at 0% and a long "Holding back your targets" list of items that weren't the real
+      problem. The analysis now stays accurate, and the list shows the few items really holding
+      your targets back
+    - "Holding back your targets" listed items that weren't holding anything back: fluids such as
+      steam or hot molten salt that a building takes at any temperature in a range, and the
+      products of idle buildings the plan doesn't need. Marking the item at the top of the list
+      voidable is now more likely to free your targets on its own
+    - With "Restrict voiding" on, a target held back by items that can't be voided got a warning
+      about loops. It now points you to "Holding back your targets"
+    - An item that only a target makes, used by the rest of the chain, showed 0% coverage although
+      the plan had it covered (spent MOX reactor fuel in Pyanodon's, when the MOX reactor is a
+      target)
+---------------------------------------------------------------------------------------------------
 Version: 2.1.0
 Date: 2026-11-30
   Features:

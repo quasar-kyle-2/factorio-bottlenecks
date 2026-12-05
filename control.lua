@@ -28,7 +28,10 @@ local function progress_caption(built)
     local estimate = math.max(1, (built.warm and 0.8 or 3.2) * built.n_constraints)
     local r = built.lp.iterations / estimate
     local pct = r < 0.9 and 100 * r or 90 + 9 * (1 - math.exp(-(r - 0.9) / 0.5))
-    return { "gui.bottleneck-calc-extreme-solving", tostring(math.floor(pct)) }
+    -- a Refresh that carries on from the last answer says so: if it gives up, the bar starts
+    -- again from 0 for the analysis from scratch
+    return { built.warm and "gui.bottleneck-calc-extreme-solving-warm" or "gui.bottleneck-calc-extreme-solving",
+        tostring(math.floor(pct)) }
 end
 
 --- Starts looking for projects (s.proj_job) on the last answer, if the projects pane is open and

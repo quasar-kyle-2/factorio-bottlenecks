@@ -20,6 +20,9 @@ local lp = {}
 
 local INF = math.huge
 local PIVOT_TOL = 1e-9
+--- ratio_test: how far a basic variable may overshoot its bound so a larger pivot can be taken.
+--- Well under the 1e-10 steps between the rows' offsets (model.build), which break ties.
+local HARRIS_TOL = 1e-12
 local OPT_TOL = 1e-10
 local DROP_TOL = 1e-14
 local TIE_TOL = 1e-12
@@ -633,48 +636,72 @@ local function choose_entering(st)
 end
 
 ---@return integer? row, number t, boolean to_upper
+--- Harris' two-pass ratio test. Pass 1: the longest step that keeps every basic variable within
+--- its bounds give or take HARRIS_TOL. Pass 2: of the rows that block within that step, the one
+--- with the largest pivot. Taking the first row to block instead, whatever its pivot, lets tiny
+--- pivots in (3e-9 against 3e6 in the same column, py_2026 2026-12-04): the basis goes nearly
+--- singular and the solve ends with values far outside their bounds, or "unbounded". (Small
+--- entries must still block: skipping those under a share of the column's largest lets a row
+--- with a modest entry run far past its bound when another entry is huge.)
 local function ratio_test(st, alpha, q, dir, limit)
     local beta, basis, upper = st.beta, st.basis, st.upper
     local bland = st.degenerate_run > BLAND_AFTER
-    local best = limit
-    local r, r_to_upper, r_abs = nil, false, 0
+    local ptol = PIVOT_TOL
+
+    -- pass 1: the step with the bounds relaxed by FEAS_TOL
+    local theta = limit
+    for i, a in pairs(alpha) do
+        local ad = a * dir
+        local rel
+        if (ad > ptol) then
+            rel = (beta[i] + HARRIS_TOL) / ad
+        elseif (ad < -ptol) then
+            local ub = upper[basis[i]]
+            if (ub) then
+                rel = (ub - beta[i] + HARRIS_TOL * (1 + ub)) / -ad
+            end
+        end
+        if (rel and rel < theta) then
+            theta = rel
+        end
+    end
+    if (theta >= limit) then
+        -- nothing blocks before the entering column reaches its own bound (or nothing at all)
+        return nil, limit, false
+    end
+
+    -- pass 2: the largest pivot among the rows blocking within theta
+    local r, r_to_upper, r_abs, r_ratio = nil, false, 0, 0
     for i, a in pairs(alpha) do
         local ad = a * dir
         local ratio, to_upper
-        if (ad > PIVOT_TOL) then
+        if (ad > ptol) then
             ratio, to_upper = beta[i] / ad, false
-        elseif (ad < -PIVOT_TOL) then
+        elseif (ad < -ptol) then
             local ub = upper[basis[i]]
             if (ub) then
                 ratio, to_upper = (ub - beta[i]) / -ad, true
             end
         end
-        if (ratio) then
+        if (ratio and ratio <= theta) then
             if (ratio < 0) then
                 ratio = 0
             end
             local aa = ad < 0 and -ad or ad
-            local take = false
+            local take
             if (r == nil) then
-                take = ratio < best
-            elseif (ratio < best - TIE_TOL) then
                 take = true
-            elseif (ratio <= best + TIE_TOL) then
-                if (bland) then
-                    take = basis[i] < basis[r]
-                else
-                    take = aa > r_abs
-                end
+            elseif (bland) then
+                take = basis[i] < basis[r]
+            else
+                take = aa > r_abs
             end
             if (take) then
-                r, r_to_upper, r_abs = i, to_upper, aa
-                if (ratio < best) then
-                    best = ratio
-                end
+                r, r_to_upper, r_abs, r_ratio = i, to_upper, aa, ratio
             end
         end
     end
-    return r, best, r_to_upper
+    return r, r_ratio, r_to_upper
 end
 
 --- Move nonbasic variable q in direction dir by at most `limit`, pivoting if a basic
@@ -924,14 +951,29 @@ local function iterate(st)
         return false
     end
 
+    -- Reduced costs and basic values are updated pivot by pivot between refactorizations, and on
+    -- an ill-conditioned basis (loops that give back more than they take) they drift: a column
+    -- can look improving when it isn't, and with nothing blocking it the solve ends "unbounded"
+    -- with garbage values (py_2026, 2026-12-04: filling and emptying barrels). So neither
+    -- verdict is taken from updated values: refactorize, recompute, and look again.
     local q = choose_entering(st)
     if (not q) then
+        if (st.since > 0 and reinvert(st)) then
+            return true
+        end
         st.status = "optimal"
         return false
     end
 
     local dir = st.at_upper[q] and -1 or 1
-    return (move(st, q, dir, st.upper[q] or INF))
+    if (move(st, q, dir, st.upper[q] or INF)) then
+        return true
+    end
+    if (st.status == "unbounded" and st.since > 0 and reinvert(st)) then
+        st.status = "running"
+        return true
+    end
+    return false
 end
 
 --- Advance the solver by roughly `budget` units of work.

@@ -1869,8 +1869,7 @@ local function item_section(parent, caption, help, list, max_rows, kind, compact
 
     local function add_row(t, e)
         if (two) then
-            local caption
-            local caption = { e.blocking == math.huge and "gui.bottleneck-calc-extreme-row-blocking-unused"
+            local caption = { e.blocking_unused and "gui.bottleneck-calc-extreme-row-blocking-unused"
                 or "gui.bottleneck-calc-extreme-row-blocking" }
             flib_gui.add(t, { item_icon(e, nil, name_width, pending), { type = "label", caption = caption } })
             return
@@ -1985,8 +1984,20 @@ local function status_caption(result, short, compact)
     end
     for _, t in ipairs(result.targets) do
         if (t.reached < 0.999) then
+            -- "Restrict voiding" on: held back by items that can't be voided (listed under
+            -- "Holding back your targets"), not by a loop
+            local held = false
+            if (result.no_void) then
+                for _, e in ipairs(result.items) do
+                    if (e.blocking) then
+                        held = true
+                        break
+                    end
+                end
+            end
             caption[#caption + 1] = "\n"
-            caption[#caption + 1] = { "gui.bottleneck-calc-extreme-target-unreachable", percent(t.reached) }
+            caption[#caption + 1] = { held and "gui.bottleneck-calc-extreme-target-unreachable-void"
+                or "gui.bottleneck-calc-extreme-target-unreachable", percent(t.reached) }
             break
         end
     end
@@ -3177,10 +3188,10 @@ render_projects = function(s)
         max_saved = math.max(max_saved, p.saved)
         max_rent = math.max(max_rent, -p.drent)
     end
-    -- a full green bar takes at least 2% of the plan's build cost, so weak projects don't look strong
-    max_saved = math.max(max_saved, 0.02 * (pr.extra_hassle or 0))
-    -- likewise 1% of the plan's running cost (lower: projects seldom save much of it)
-    max_rent = math.max(max_rent, 0.01 * (pr.total_rent or 0))
+    -- a full green bar takes at least 4% of the plan's build cost, so weak projects don't look strong
+    max_saved = math.max(max_saved, 0.04 * (pr.extra_hassle or 0))
+    -- likewise 2% of the plan's running cost (lower: projects seldom save much of it)
+    max_rent = math.max(max_rent, 0.02 * (pr.total_rent or 0))
     local rows = s.scan and s.scan.rows or {}
     for k, p in ipairs(pr.list) do
         local quality = p.quality or prototypes.quality.normal

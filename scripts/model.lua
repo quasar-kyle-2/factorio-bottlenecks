@@ -132,7 +132,8 @@ local function fluid_ignored(name, track_steam)
 end
 
 --- Amount tags for fuel burnt by a building and its burnt result (e.g. ash).
---- Fuel is treated as unlimited, so these amounts are dropped entirely. (Keeping the burnt
+--- Fuel is treated as unlimited, so these amounts are dropped entirely (except special fuels and
+--- what burning them leaves, and fluids a building runs on for their heat: sum_amounts). (Keeping the burnt
 --- results was tried: it adds several seconds on a large Py base and did not give used-up
 --- fuel cells a producer anyway.)
 local ignored_tags = {
@@ -191,6 +192,32 @@ local function is_ignored_node(node, track_steam)
     return false
 end
 
+--- A building that runs on a fluid's heat rather than by burning it: a steam engine or turbine
+--- on steam, Pyanodon's nuclear reactors on hot uf6 or plutonium dioxide. That fluid is made for
+--- it, like a drill head for a drill, so it is traced as an ordinary input instead of a free fuel.
+--- Burned fluids (gas, kerosene) are the player's free choice of fuel and stay unlimited.
+--- Electricity is never counted, so a generator only enters the chain as a target: a turbine
+--- target at a low speed puts the cost of power (the steam, and what makes it) into the plan.
+---@param conf Rates.Configuration
+---@return boolean
+local function heat_fuel_conf(conf)
+    if (conf.type == "meta" and conf.children) then
+        conf = conf.children[1]
+    end
+    local proto = conf and conf.entity
+    if (not proto) then
+        return false
+    end
+    local ok, heat = pcall(function()
+        if (conf.type == "generator") then
+            return not proto.burns_fluid
+        end
+        local source = proto.fluid_energy_source_prototype
+        return source ~= nil and not source.burns_fluid
+    end)
+    return ok and heat == true
+end
+
 --- Fuel categories with few fuels (drill heads, fuel rods) are a building's own supply, made
 --- for it: such a fuel is traced as an ordinary input. Any other fuel (coal and the like, liquid
 --- fuels) is the player's free choice and stays unlimited.
@@ -221,6 +248,25 @@ local function special_fuel(item)
         end
     end
     return true
+end
+
+--- Burnt results of special fuels (used-up fuel cells): the buildings burning those fuels make
+--- them (sum_amounts keeps that), so with none of them, the factory has none.
+local special_waste_cache = nil ---@type table<string, true>?
+
+---@param name string item name
+---@return boolean
+local function special_waste(name)
+    if (not special_waste_cache) then
+        special_waste_cache = {}
+        for _, item in pairs(prototypes.item) do
+            local burnt = item.burnt_result
+            if (burnt and special_fuel(item)) then
+                special_waste_cache[burnt.name] = true
+            end
+        end
+    end
+    return special_waste_cache[name] == true
 end
 
 --- A fuel you can burn for something whenever you have too much of it: any item or fluid with a
@@ -263,6 +309,33 @@ function model.to_fuel(force)
     return set
 end
 
+--- Used-up fuel (special_waste) that no unlocked recipe can do anything with but void it: a
+--- recipe with no products, or a hidden one (Pyanodon's void recipes are hidden). With "Restrict
+--- voiding" on it may pile up unused. Used-up fuel that can be recycled is the player's call: if
+--- they store it in a chest instead, they mark it voidable themselves.
+---@param force LuaForce
+---@return table<string, true> item names
+function model.no_recycle(force)
+    local set = {}
+    for _, item in pairs(prototypes.item) do
+        local burnt = item.burnt_result
+        if (burnt and special_waste(burnt.name)) then
+            set[burnt.name] = true
+        end
+    end
+    for name, r in pairs(force.recipes) do
+        local proto = r.enabled and prototypes.recipe[name]
+        if (proto and not proto.hidden and #proto.products > 0) then
+            for _, ing in ipairs(proto.ingredients) do
+                if (ing.type == "item") then
+                    set[ing.name] = nil
+                end
+            end
+        end
+    end
+    return set
+end
+
 --- With "Restrict voiding" on: whether an item may still be made faster than it is used, by
 --- what it is (a fuel, or one step from fuel). Anything but items and fluids may (crops on the
 --- ground and the like). Brought-in items, targets' products and right-clicked items are
@@ -297,11 +370,25 @@ end
 
 ---@param amounts Rates.Configuration.Amount[]
 ---@return { id: string, node: Rates.Node, amount: number }[]
-local function sum_amounts(amounts)
+---@param conf Rates.Configuration? the building, when its input fluid may count (heat_fuel_conf)
+local function sum_amounts(amounts, conf)
+    local heat_fuel = conf ~= nil and heat_fuel_conf(conf)
+    -- a special fuel is traced, and so is what burning it leaves (used-up fuel cells): this
+    -- building makes it
+    local burns_special = false
+    for _, amount in ipairs(amounts) do
+        if (amount.tag == "energy-source-input" and amount.node.type == "item" and amount.node.item
+                and special_fuel(amount.node.item)) then
+            burns_special = true
+        end
+    end
     local by_id, list = {}, {}
     for _, amount in ipairs(amounts) do
-        if (ignored_tags[amount.tag] and not (amount.tag == "energy-source-input" and amount.node.type == "item"
-                and amount.node.item and special_fuel(amount.node.item))) then
+        local t = amount.node.type
+        local keep = (amount.tag == "energy-source-input"
+                and ((t == "item" and amount.node.item and special_fuel(amount.node.item)) or (heat_fuel and t == "fluid")))
+            or (amount.tag == "energy-source-output" and burns_special and t == "item")
+        if (ignored_tags[amount.tag] and not keep) then
             goto continue
         end
         local id = api.node.get_id(amount.node)
@@ -344,6 +431,7 @@ end
 ---@field planned_changes integer ghosts, queued upgrades and pending module requests counted in
 ---@field lane_rate number? items per second on one lane of the best belt unlocked (model.lane_rate)
 ---@field to_fuel table<string, true>? items and fluids one recipe turns into fuel (model.to_fuel)
+---@field no_recycle table<string, true>? used-up fuel nothing can recycle (model.no_recycle)
 
 --- Running cost ("rent", ongoing, per building-second), YAFC's definition of work: 0.02 per item
 --- and 0.0005 per fluid unit going in or out, and 0.1 per MJ of energy (electricity, heat, fuel).
@@ -697,7 +785,7 @@ function model.scan(surface, force, target_ids, use_analyzer)
                 annotations = annotations,
             })
             amounts = cargo_amounts(farm_amounts(conf, amounts), cargo)
-            local summed = sum_amounts(amounts or {})
+            local summed = sum_amounts(amounts or {}, conf)
             if (not is_target and is_fake_recipe(conf)) then
                 local kept_amounts = {}
                 for _, a in ipairs(summed) do
@@ -791,6 +879,7 @@ function model.scan(surface, force, target_ids, use_analyzer)
         use_analyzer = use_analyzer and true or false,
         tech_sig = model.tech_signature(force),
         to_fuel = model.to_fuel(force),
+        no_recycle = model.no_recycle(force),
     }
 end
 
@@ -1159,10 +1248,16 @@ function model.prepare(scan, overrides, track_steam, no_void)
         modes[id] = (d == "counted" and overrides[id] == "ignored") and "ignored" or d
     end
     -- brought in from outside the model (dig sites, script deliveries, hand-fed): counted, with
-    -- a supply column. Waste nothing makes is used up, not brought in.
+    -- a supply column. Waste nothing makes is used up, not brought in: free, as burning fuel
+    -- makes it (ash), except what burning a special fuel leaves (used-up fuel cells), which only
+    -- buildings burning that fuel make. With none of them it is counted with nothing making it,
+    -- so nothing can use it.
     local supply_ids = {} ---@type table<string, true>
     for id, e in pairs(nodes) do
         local t = e.node.type
+        if (modes[id] == "free" and t == "item" and overrides[id] ~= "ignored" and special_waste(e.node.item.name)) then
+            modes[id] = "counted"
+        end
         local brought_in = (modes[id] == "free" and (t == "item" or t == "fluid")
                 and not (t == "item" and waste_items()[e.node.item.name]))
             or (scan.fake_items and scan.fake_items[id] and modes[id] ~= "ignored")
@@ -1216,8 +1311,10 @@ function model.prepare(scan, overrides, track_steam, no_void)
     local dead_marks = {} ---@type table<string, true>
     for id, m in pairs(modes) do
         if (m == "counted") then
+            -- used-up fuel that nothing unlocked can recycle can only pile up (model.no_recycle)
+            local spent = nodes[id].node.type == "item" and (scan.no_recycle or {})[nodes[id].node.item.name]
             local why = (supply_ids[id] and "supply") or (target_made[id] and "target")
-                or voidable_reason(nodes[id].node, to_fuel)
+                or (spent and "spent") or voidable_reason(nodes[id].node, to_fuel)
             if (why) then
                 void[id] = "default"
                 void_why[id] = why
@@ -1448,19 +1545,19 @@ end
 -- item balances, unlimited items, supplies, targets, research or unlocked recipes (Pyanodon's
 -- TURD choices included), force bonuses, belts, the surface, the analyzer setting, what a kept
 -- group makes or costs, or too much at once. It also gives up for a cold start when the warm
--- solve takes more than a quarter of the last cold solve's work (control.lua).
+-- solve takes more than a tenth of the last cold solve's work (control.lua).
 
 --- Groups that may change at once before a cold start is used: a few times what one gameplay
 --- session between Refreshes changes. Measured on a large Py base (2026-11-27): 300 changed
 --- groups warm in about 1 s against about 90 s cold.
 local WARM_MAX_CHANGED = 300
-local WARM_MAX_CHANGED_SHARE = 0.25
+local WARM_MAX_CHANGED_SHARE = 0.1
 --- Columns left locked (gone groups, tried projects) before the model is rebuilt cold.
-local WARM_MAX_DEAD_SHARE = 0.25
+local WARM_MAX_DEAD_SHARE = 0.1
 --- Warm Refreshes in a row before one cold one, so nothing builds up.
 local WARM_MAX_CHAIN = 25
 --- Share of the last cold solve's work a warm Refresh may take (control.lua)
-model.WARM_WORK_SHARE = 0.25
+model.WARM_WORK_SHARE = 0.1
 
 ---@param a number
 ---@param b number
@@ -1879,7 +1976,8 @@ end
 ---@field default_mode string
 ---@field void string? "default" | "override": may be made faster than it is used even with "Restrict voiding" on (model.prepare)
 ---@field void_why string? for "default": "supply" | "target" | "fuel" | "to_fuel" | "other"
----@field blocking number? "Restrict voiding" on and a target held back: what voiding this item would gain (math.huge: nothing in the chain uses it)
+---@field blocking number? "Restrict voiding" on and a target held back: what voiding this item would gain
+---@field blocking_unused true? with blocking: nothing in the chain uses it
 ---@field needed number per second, used by the target chain at the chosen speeds
 ---@field made number per second, made at those rates (needed plus what comes along anyway)
 ---@field capacity number per second, what the buildings used to make it make at 100%
@@ -1966,6 +2064,7 @@ function model.results(built, scan, speeds)
     local targets = {}
     local chain_units, chain_buildings = {}, 0
     local row_x, row_have, main_of, row_extra = {}, {}, {}, {} ---@type table<integer, number>, table<integer, number>, table<integer, string>, table<integer, number>
+    local t_made, t_cap = {}, {} ---@type table<string, number>, table<string, number>
     for _, ri in ipairs(built.kept) do
         local row = rows[ri]
         local x = lp.value(st, built.row_var[ri])
@@ -2006,7 +2105,13 @@ function model.results(built, scan, speeds)
                     if (x > 0) then
                         item(a.id).needed = item(a.id).needed - a.amount * x
                     end
-                elseif (not row.is_target and (x > 0 or a.id == main)) then
+                elseif (row.is_target) then
+                    -- added below, to what the chain needs only (a target's own products aren't listed)
+                    if (x > 0) then
+                        t_made[a.id] = (t_made[a.id] or 0) + a.amount * x
+                    end
+                    t_cap[a.id] = (t_cap[a.id] or 0) + a.amount * (speeds[row.key] or 1) * row.count_max
+                elseif (x > 0 or a.id == main) then
                     local e = item(a.id)
                     e.made = e.made + a.amount * x
                     e.capacity = e.capacity + a.amount * count
@@ -2039,18 +2144,23 @@ function model.results(built, scan, speeds)
                 end
             end
         end
+        -- a fluid at one temperature is used wherever its "any temperature" node is
+        for _, tr in ipairs(built.transfers) do
+            if (used_by[tr.any]) then
+                used_by[tr.child] = true
+            end
+        end
         local d = st.d[1]
         for id, _ in pairs(built.equal) do
             local i = built.node_con[id]
             local j = i and st.n + i
-            local value = nil
-            if (made_by[id] and not used_by[id]) then
-                value = math.huge
-            elseif (j and not st.pos[j] and st.at_upper[j] and d[j] < -BLOCKING_MIN) then
-                value = -d[j]
-            end
-            if (value) then
-                item(id).blocking = value
+            -- Made but used nowhere in the chain: listed only when the plan wants a building that
+            -- makes it (the same test). Idle buildings nothing wants make it too, and voiding it
+            -- would free nothing (py_2026, 2026-12-05: fish emulsion, liquid helium).
+            if (j and not st.pos[j] and st.at_upper[j] and d[j] < -BLOCKING_MIN) then
+                local e = item(id)
+                e.blocking = -d[j]
+                e.blocking_unused = (made_by[id] and not used_by[id]) or nil
             end
         end
     end
@@ -2065,6 +2175,15 @@ function model.results(built, scan, speeds)
         local x = lp.value(st, tr.var)
         if (x > RUN_TOL) then
             item(tr.child).needed = item(tr.child).needed + x
+        end
+    end
+    -- what the targets make for the chain (the MOX reactor's spent fuel for its separator): a
+    -- target runs at the speed set, never above, so that is its capacity
+    for id, made in pairs(t_made) do
+        local e = items[id]
+        if (e and e.needed > 0) then
+            e.made = e.made + made
+            e.capacity = e.capacity + (t_cap[id] or 0)
         end
     end
 
