@@ -14,7 +14,13 @@ Date: 2026-12-03
       will usually take the fuel from it. For example, in Pyanodon's, if 5000-degree hot molten
       salt from MOX reactors is your main source of power, select a MOX reactor and the steam
       turbines it leads to
+    - Item report: buildings with their output full now show what fills it, for example
+      "4 output full (hydrogen chloride)", often a byproduct nothing takes. Hover over its icon
+      for the usual item tooltip
   Changes:
+    - Item report: "Made by" now comes before "Goes to"
+    - Item report: "Made by" and "Goes to" list as many rows as your "Maximum rows per section"
+      setting, instead of 15
     - Used-up fuel cells and other leftovers of special fuels (the ones traced as inputs) now come
       only from buildings burning that fuel. Before, a recipe could use them for free when nothing
       in your factory made them. With "Restrict voiding" on they may pile up unused only when

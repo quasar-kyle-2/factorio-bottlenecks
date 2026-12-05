@@ -25,6 +25,7 @@ local detail = {}
 ---@field stalled integer waiting for another ingredient
 ---@field waiting { id: string?, node: Rates.Node?, icon: string, n: integer }[] those ingredients, most buildings first
 ---@field output_full integer
+---@field output_by { id: string?, node: Rates.Node?, icon: string, type: string, name: string, n: integer }[] what fills their output, most buildings first
 ---@field other integer
 
 ---@param node Rates.Node
@@ -122,14 +123,55 @@ local function stock(entity, type, name)
     return entity.get_item_count(name)
 end
 
+local output_inventory = defines.inventory.crafter_output or defines.inventory.assembling_machine_output
+
+--- What keeps a building whose output is full from crafting: whichever output is fullest, a
+--- fluid box (amount against capacity) or a product in its output slots (count against a stack).
+--- A machine can stop with a box well under full (a Pyanodon distilator with 60 of 200 phosphine
+--- gas), so there is no threshold.
+---@param entity LuaEntity
+---@return { type: string, name: string }?
+local function blocking_output(entity)
+    local best, fill = nil, 0
+    local okc, count = pcall(function() return entity.fluids_count end)
+    for i = 1, (okc and count or 0) do
+        pcall(function()
+            local proto = entity.get_fluid_box_prototype(i)
+            -- a box merged from several prototypes comes as a list of them
+            if (proto and proto.object_name == nil) then
+                proto = proto[1]
+            end
+            if (proto and proto.production_type == "output") then
+                local fluid = entity.get_fluid(i)
+                local cap = entity.get_fluid_capacity(i)
+                if (fluid and cap and cap > 0 and fluid.amount / cap > fill) then
+                    best, fill = { type = "fluid", name = fluid.name }, fluid.amount / cap
+                end
+            end
+        end)
+    end
+    pcall(function()
+        local inv = output_inventory and entity.get_inventory(output_inventory)
+        for _, it in ipairs(inv and inv.get_contents() or {}) do
+            local proto = prototypes.item[it.name]
+            local f = it.count / math.max(proto and proto.stack_size or 1, 1)
+            if (f > fill) then
+                best, fill = { type = "item", name = it.name }, f
+            end
+        end
+    end)
+    return best
+end
+
 --- What the buildings of a row are doing now, and which ingredient they wait for.
 ---@param row BCE.Row
 ---@param this_type string?
 ---@param this_name string?
 ---@return BCE.Live
 local function read_live(row, this_type, this_name)
-    local live = { total = 0, working = 0, waiting_this = 0, stalled = 0, waiting = {}, output_full = 0, other = 0 }
+    local live = { total = 0, working = 0, waiting_this = 0, stalled = 0, waiting = {}, output_full = 0, output_by = {}, other = 0 }
     local waiting = {} ---@type table<string, { id: string?, node: Rates.Node?, icon: string, n: integer }>
+    local blocked = {} ---@type table<string, { id: string?, node: Rates.Node?, icon: string, n: integer }>
     local ingredients = {}
     local conf = row.conf
     if (conf and conf.type == "meta" and conf.children) then
@@ -161,6 +203,24 @@ local function read_live(row, this_type, this_name)
                 live.working = live.working + 1
             elseif (sname == "full_output" or sname == "output_full" or sname == "full_burnt_result_output") then
                 live.output_full = live.output_full + 1
+                local out = blocking_output(entity)
+                if (out) then
+                    local icon = "[" .. out.type .. "=" .. out.name .. "]"
+                    local b = blocked[icon]
+                    if (not b) then
+                        b = { icon = icon, type = out.type, name = out.name, n = 0 }
+                        -- its node in the row, for a button that opens its report
+                        for _, a in ipairs(row.amounts) do
+                            if (a.amount > 0 and detail.node_is(a.node, out.type, out.name)) then
+                                b.id, b.node = a.id, a.node
+                                break
+                            end
+                        end
+                        blocked[icon] = b
+                        live.output_by[#live.output_by + 1] = b
+                    end
+                    b.n = b.n + 1
+                end
             else
                 -- the first ingredient it has less than one craft of
                 local missing = nil
@@ -192,6 +252,7 @@ local function read_live(row, this_type, this_name)
         end
     end
     table.sort(live.waiting, function(a, b) if (a.n ~= b.n) then return a.n > b.n end return a.icon < b.icon end)
+    table.sort(live.output_by, function(a, b) if (a.n ~= b.n) then return a.n > b.n end return a.icon < b.icon end)
     return live
 end
 

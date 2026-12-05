@@ -2020,7 +2020,6 @@ local render_prod ---@type fun(s: BCE.PlayerStorage)
 -- item report
 
 --- Rows listed per part of the report.
-local DETAIL_ROWS = 15
 --- Width of the report pane while a report is shown: a wider report scrolls sideways instead of
 --- widening the window, so the back and forward buttons stay put.
 local DETAIL_WIDTH = 688
@@ -2360,7 +2359,8 @@ end
 --- What the buildings are doing right now.
 ---@param live BCE.Live?
 ---@param consumer boolean
-local function live_caption(live, consumer)
+---@param split boolean? return (head, tail) around the blocker icons
+local function live_caption(live, consumer, split)
     if (not live or live.total == 0) then
         return ""
     end
@@ -2374,19 +2374,53 @@ local function live_caption(live, consumer)
         parts[#parts + 1] = ", "
         parts[#parts + 1] = { "gui.bottleneck-calc-extreme-live-stalled", tostring(live.stalled) }
     end
+    -- what fills their output goes between head and tail, as icons (live_cell)
+    local tail = parts
     if (live.output_full > 0) then
         parts[#parts + 1] = ", "
         parts[#parts + 1] = { "gui.bottleneck-calc-extreme-live-output-full", tostring(live.output_full) }
+        if (split) then
+            parts[#parts + 1] = " ("
+            tail = { "", ")" }
+        end
     end
     if (live.other > 0) then
-        parts[#parts + 1] = ", "
-        parts[#parts + 1] = { "gui.bottleneck-calc-extreme-live-other", tostring(live.other) }
+        tail[#tail + 1] = ", "
+        tail[#tail + 1] = { "gui.bottleneck-calc-extreme-live-other", tostring(live.other) }
     end
     -- localised strings take at most 20 parameters
     if (#parts > 20) then
         parts = { "", table.unpack(parts, 2, 20) }
     end
+    if (split) then
+        return parts, tail
+    end
     return parts
+end
+
+--- "now" column: live_caption, with what fills the output of output-full buildings as icons
+--- (at most 2) that show the game's own item tooltip.
+---@param live BCE.Live?
+---@param consumer boolean
+local function live_cell(live, consumer)
+    local blockers = live and live.output_full > 0 and live.output_by or {}
+    if (#blockers == 0) then
+        return { type = "label", caption = live_caption(live, consumer) }
+    end
+    local head, tail = live_caption(live, consumer, true)
+    local flow = { type = "flow", style = "packed_horizontal_flow", style_mods = { vertical_align = "center" },
+        { type = "label", caption = head } }
+    for k, b in ipairs(blockers) do
+        if (k > 2) then
+            flow[#flow + 1] = { type = "label", caption = "…" }
+            break
+        end
+        flow[#flow + 1] = { type = "sprite", sprite = b.type .. "/" .. b.name,
+            elem_tooltip = { type = b.type, name = b.name },
+            style_mods = { stretch_image_to_widget_size = true, width = 16, height = 16 } }
+    end
+    flow[#flow + 1] = { type = "label", caption = tail }
+    return flow
 end
 
 --- "waiting for" column: the ingredients stalled buildings lack, as buttons that open their reports.
@@ -2689,6 +2723,7 @@ end
 ---@param result BCE.Result
 render_detail = function(parent, s, result)
     parent.clear()
+    local max_rows = settings.get_player_settings(parent.player_index)["bottleneck-calc-extreme-max-rows"].value --[[@as integer]]
     update_detail_nav(s)
     local d = s.detail_item and s.scan and result and detail.build(s.scan, result, s.detail_item)
     local scroll = s.gui and s.gui.scroll_detail
@@ -2800,71 +2835,6 @@ render_detail = function(parent, s, result)
         return flow
     end
 
-    -- where it goes
-    detail_separator(parent)
-    if (#d.consumers == 0) then
-        detail_caption(parent, { "gui.bottleneck-calc-extreme-detail-goes-to" }, "goes-to")
-        flib_gui.add(parent, { type = "label", caption = { "gui.bottleneck-calc-extreme-detail-no-consumers" } })
-    else
-        local headers = { { "gui.bottleneck-calc-extreme-detail-col-uses" },
-            { "gui.bottleneck-calc-extreme-detail-col-runs" }, { "gui.bottleneck-calc-extreme-detail-col-new" },
-            { "gui.bottleneck-calc-extreme-detail-col-for" } }
-        if (not compact) then
-            headers[#headers + 1] = { "gui.bottleneck-calc-extreme-detail-col-now" }
-            headers[#headers + 1] = { "gui.bottleneck-calc-extreme-detail-col-waiting" }
-        end
-        local tbl = detail_table(parent, { "gui.bottleneck-calc-extreme-detail-goes-to" }, "goes-to", headers)
-        for col = 2, 4 do
-            tbl.style.column_alignments[col] = "right"
-        end
-        for i, c in ipairs(d.consumers) do
-            if (i > DETAIL_ROWS) then
-                flib_gui.add(parent, { type = "label", caption = { "gui.bottleneck-calc-extreme-more", tostring(#d.consumers - DETAIL_ROWS) } })
-                break
-            end
-            local icons = detail_row_icons(c)
-            local uses
-            if (c.x) then
-                uses = { type = "label", caption = amt(c.rate) }
-            else
-                uses = { type = "label", caption = { "gui.bottleneck-calc-extreme-detail-not-for-targets" },
-                    style_mods = { font_color = color_grey },
-                    tooltip = { "gui.bottleneck-calc-extreme-detail-not-for-targets-tooltip", amt(c.per_building * c.have) } }
-            end
-            -- outputs: short ones first (lowest coverage first, red), then the rest; at most 4
-            -- unless more are short
-            local makes = { type = "flow", style = "packed_horizontal_flow", style_mods = { vertical_align = "center" } }
-            local n_short = 0
-            for _, id in ipairs(c.products or {}) do
-                local e = items[id]
-                if (e.coverage and e.coverage < 1) then
-                    n_short = n_short + 1
-                end
-            end
-            local shown = 0
-            for _, id in ipairs(c.products or {}) do
-                local e = items[id]
-                local is_short = e.coverage and e.coverage < 1
-                if (not is_short and math.max(shown, n_short) >= 4) then
-                    makes[#makes + 1] = { type = "label", caption = "…" }
-                    break
-                end
-                local button = detail_item_button(e.node, id, e)
-                if (is_short) then
-                    button.style = "flib_slot_button_red"
-                end
-                makes[#makes + 1] = button
-                shown = shown + 1
-            end
-            local cells = { icons, detail_gap(uses), runs_cell(c), new_cell(c.ri, false), makes }
-            if (not compact) then
-                cells[#cells + 1] = { type = "label", caption = live_caption(c.live, true) }
-                cells[#cells + 1] = waiting_cell(c.live, items)
-            end
-            flib_gui.add(tbl, cells)
-        end
-    end
-
     -- where it comes from
     detail_separator(parent)
     if (#d.producers == 0) then
@@ -2890,8 +2860,8 @@ render_detail = function(parent, s, result)
             end
         end
         for i, p in ipairs(d.producers) do
-            if (i > DETAIL_ROWS) then
-                flib_gui.add(parent, { type = "label", caption = { "gui.bottleneck-calc-extreme-more", tostring(#d.producers - DETAIL_ROWS) } })
+            if (i > max_rows) then
+                flib_gui.add(parent, { type = "label", caption = { "gui.bottleneck-calc-extreme-more", tostring(#d.producers - max_rows) } })
                 break
             end
             local icons = detail_row_icons(p)
@@ -2944,10 +2914,75 @@ render_detail = function(parent, s, result)
                     new_cell(p.ri, true),
                     also,
                     short,
-                    { type = "label", caption = live_caption(p.live, false) },
+                    live_cell(p.live, false),
                     waiting_cell(p.live, items),
                 })
             end
+        end
+    end
+
+    -- where it goes
+    detail_separator(parent)
+    if (#d.consumers == 0) then
+        detail_caption(parent, { "gui.bottleneck-calc-extreme-detail-goes-to" }, "goes-to")
+        flib_gui.add(parent, { type = "label", caption = { "gui.bottleneck-calc-extreme-detail-no-consumers" } })
+    else
+        local headers = { { "gui.bottleneck-calc-extreme-detail-col-uses" },
+            { "gui.bottleneck-calc-extreme-detail-col-runs" }, { "gui.bottleneck-calc-extreme-detail-col-new" },
+            { "gui.bottleneck-calc-extreme-detail-col-for" } }
+        if (not compact) then
+            headers[#headers + 1] = { "gui.bottleneck-calc-extreme-detail-col-now" }
+            headers[#headers + 1] = { "gui.bottleneck-calc-extreme-detail-col-waiting" }
+        end
+        local tbl = detail_table(parent, { "gui.bottleneck-calc-extreme-detail-goes-to" }, "goes-to", headers)
+        for col = 2, 4 do
+            tbl.style.column_alignments[col] = "right"
+        end
+        for i, c in ipairs(d.consumers) do
+            if (i > max_rows) then
+                flib_gui.add(parent, { type = "label", caption = { "gui.bottleneck-calc-extreme-more", tostring(#d.consumers - max_rows) } })
+                break
+            end
+            local icons = detail_row_icons(c)
+            local uses
+            if (c.x) then
+                uses = { type = "label", caption = amt(c.rate) }
+            else
+                uses = { type = "label", caption = { "gui.bottleneck-calc-extreme-detail-not-for-targets" },
+                    style_mods = { font_color = color_grey },
+                    tooltip = { "gui.bottleneck-calc-extreme-detail-not-for-targets-tooltip", amt(c.per_building * c.have) } }
+            end
+            -- outputs: short ones first (lowest coverage first, red), then the rest; at most 4
+            -- unless more are short
+            local makes = { type = "flow", style = "packed_horizontal_flow", style_mods = { vertical_align = "center" } }
+            local n_short = 0
+            for _, id in ipairs(c.products or {}) do
+                local e = items[id]
+                if (e.coverage and e.coverage < 1) then
+                    n_short = n_short + 1
+                end
+            end
+            local shown = 0
+            for _, id in ipairs(c.products or {}) do
+                local e = items[id]
+                local is_short = e.coverage and e.coverage < 1
+                if (not is_short and math.max(shown, n_short) >= 4) then
+                    makes[#makes + 1] = { type = "label", caption = "…" }
+                    break
+                end
+                local button = detail_item_button(e.node, id, e)
+                if (is_short) then
+                    button.style = "flib_slot_button_red"
+                end
+                makes[#makes + 1] = button
+                shown = shown + 1
+            end
+            local cells = { icons, detail_gap(uses), runs_cell(c), new_cell(c.ri, false), makes }
+            if (not compact) then
+                cells[#cells + 1] = live_cell(c.live, true)
+                cells[#cells + 1] = waiting_cell(c.live, items)
+            end
+            flib_gui.add(tbl, cells)
         end
     end
 
