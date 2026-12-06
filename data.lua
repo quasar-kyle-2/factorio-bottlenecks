@@ -84,3 +84,13 @@ local pipette = {
 
 data:extend({ tool, shortcut, custom_input, refresh_white, pipette })
 
+-- the item report's expand/collapse arrows: flat until hovered
+data.raw["gui-style"].default["bce_expand_collapse_button"] = {
+    type = "button_style",
+    parent = "control_settings_section_button",
+    default_graphical_set = {},
+    minimal_width = 20,
+    natural_height = 20,
+    height = 20,
+}
+

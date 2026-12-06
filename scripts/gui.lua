@@ -23,6 +23,9 @@ local main_window_name = "bottleneck-calc-extreme_wnd_main"
 ---@field scanned_targets? table<integer, LuaEntity> the targets the scan was made for; s.targets differing from it is a change waiting for Apply
 ---@field stopped? true the player stopped the last solve; Refresh starts again
 ---@field result? BCE.Result
+---@field recenter? integer the window grew from the small "working it out" box at this tick: control.lua centers it again
+---@field detail_closed? table<string, true> item report sections collapsed (help key: prod, down)
+---@field down_job? table the item report's Downstream section being worked out (detail.downstream_start)
 ---@field proj_job? table projects being tried on the solved model (model.whatif_step); paused while their pane is closed
 ---@field projects_open? true the projects pane is shown (Recommend projects); they are only worked out while it is
 ---@field projects_details? true the projects pane shows each project's building changes with their numbers
@@ -92,7 +95,8 @@ function gui.get_storage(player)
     end
     local s = storage.players[player.index]
     if (not s) then
-        s = {}
+        -- Productivity and Downstream start collapsed: they take a while to work out
+        s = { detail_closed = { prod = true, down = true } }
         storage.players[player.index] = s
     end
     s.overrides = s.overrides or {}
@@ -896,6 +900,7 @@ local function frame_action_button(name, sprite, tooltip, handler)
 end
 
 local on_detail_back_click, on_detail_forward_click, on_detail_refresh_click, on_detail_close_click
+local on_detail_section_click
 
 --- A pane with a subheader; with a help key the caption gets an info icon whose tooltip explains it.
 ---@param caption LocalisedString
@@ -1307,6 +1312,8 @@ function gui.show_progress(player, caption)
     ui.table_projects.clear()
     ui.label_status.caption = caption
     local s = gui.get_storage(player)
+    -- only the status and targets now: once the answer fills it, it is centered again
+    ui.small = true
     render_targets(player, s, ui)
     update_visibility(s)
 end
@@ -2015,6 +2022,7 @@ end
 local render_detail ---@type fun(parent: LuaGuiElement, s: BCE.PlayerStorage, result: BCE.Result?)
 local render_projects ---@type fun(s: BCE.PlayerStorage)
 local render_prod ---@type fun(s: BCE.PlayerStorage)
+local render_down ---@type fun(s: BCE.PlayerStorage)
 
 -- ---------------------------------------------------------------------------
 -- item report
@@ -2089,7 +2097,12 @@ end
 ---@param e EventData.on_gui_click
 on_detail_refresh_click = function(e)
     local player = game.get_player(e.player_index) --[[@as LuaPlayer]]
-    gui.show_item_detail(player, gui.get_storage(player).detail_item)
+    local s = gui.get_storage(player)
+    -- Downstream counts again, up to now: its span grows until the oldest reading is an hour back
+    if (s.down_job and s.down_job.phase == "done") then
+        s.down_job = nil
+    end
+    gui.show_item_detail(player, s.detail_item)
 end
 
 --- An item or fluid dropped on (or picked in) the report's slot: show its report.
@@ -2167,7 +2180,24 @@ local function on_detail_building_click(e)
     end
 end
 
+--- An item report section's arrow: collapse or expand it, and draw the report again. A
+--- collapsed Productivity or Downstream section isn't worked out until it's expanded.
+---@param e EventData.on_gui_click
+on_detail_section_click = function(e)
+    local key = e.element.tags.detail_section --[[@as string?]]
+    local s = gui.get_storage(game.get_player(e.player_index) --[[@as LuaPlayer]])
+    if (not key) then
+        return
+    end
+    s.detail_closed = s.detail_closed or {}
+    s.detail_closed[key] = (not s.detail_closed[key]) or nil
+    if (s.result and s.gui and s.gui.wnd_main.valid and s.gui.table_detail) then
+        render_detail(s.gui.table_detail, s, s.result)
+    end
+end
+
 flib_gui.add_handlers({
+    on_detail_section_click = on_detail_section_click,
     on_detail_building_click = on_detail_building_click,
     on_detail_item_click = on_detail_item_click,
     on_detail_close_click = on_detail_close_click,
@@ -2206,6 +2236,7 @@ function gui.projects_toggled(player)
     end
     render_projects(s)
     render_prod(s)
+    render_down(s)
     update_visibility(s)
 end
 
@@ -2213,6 +2244,12 @@ end
 ---@param player LuaPlayer
 function gui.update_prod(player)
     render_prod(gui.get_storage(player))
+end
+
+--- Redraw the report's Downstream section (its job is done).
+---@param player LuaPlayer
+function gui.update_down(player)
+    render_down(gui.get_storage(player))
 end
 
 --- Show the report of an item in its pane (nil: close it).
@@ -2570,13 +2607,45 @@ local function detail_separator(parent)
     flib_gui.add(parent, { type = "line", direction = "horizontal", style_mods = { top_margin = 6 } })
 end
 
+--- The report sections that can be collapsed (by help key): the ones that take a while to work
+--- out. The others are always open.
+local COLLAPSIBLE = { prod = true, down = true }
+
+--- Whether a report section is expanded (its help key names it).
+---@param s BCE.PlayerStorage
+---@param key string
+---@return boolean
+function gui.section_open(s, key)
+    return not (COLLAPSIBLE[key] and s.detail_closed and s.detail_closed[key])
+end
+
+--- A report section's caption (with an info icon whose tooltip explains the section), after an
+--- expand/collapse arrow if it can be collapsed.
+---@param player_index integer
+---@param caption LocalisedString
+---@param help string help key, which also names the section
+local function section_header(player_index, caption, help)
+    local header = { type = "flow", direction = "horizontal", style_mods = { vertical_align = "center", horizontal_spacing = 2 } }
+    if (COLLAPSIBLE[help]) then
+        local open = gui.section_open(gui.get_storage(game.get_player(player_index) --[[@as LuaPlayer]]), help)
+        header[#header + 1] = { type = "sprite-button", style = "bce_expand_collapse_button",
+            sprite = open and "utility/collapse" or "utility/expand",
+            tooltip = { open and "gui.bottleneck-calc-extreme-detail-collapse" or "gui.bottleneck-calc-extreme-detail-expand" },
+            tags = { detail_section = help }, mouse_button_filter = { "left" },
+            handler = { [defines.events.on_gui_click] = on_detail_section_click } }
+    end
+    header[#header + 1] = { type = "label", caption = { "", caption, " [img=info]" },
+        tooltip = { "gui.bottleneck-calc-extreme-help-" .. help }, style = "caption_label" }
+    return header
+end
+
 ---@param parent LuaGuiElement
 ---@param caption LocalisedString
----@param help string? help key: an info icon whose tooltip explains the section
+---@param help string help key: an info icon whose tooltip explains the section, and the section's name
 local function detail_caption(parent, caption, help)
-    flib_gui.add(parent, { type = "label", caption = help and { "", caption, " [img=info]" } or caption,
-        tooltip = help and { "gui.bottleneck-calc-extreme-help-" .. help } or nil,
-        style = "bold_label", style_mods = { top_margin = 6 } })
+    local header = section_header(parent.player_index, caption, help)
+    header.style_mods.top_margin = 6
+    flib_gui.add(parent, header)
 end
 
 --- Extra space left of a report table's first number column, after the icons.
@@ -2594,7 +2663,7 @@ end
 --- A report section as one table: the section caption sits over the icon column, in the
 --- headers' row. Column 1 is the icons (`detail_row_icons`), column 2 gets `detail_gap`.
 ---@param parent LuaGuiElement
----@param caption LocalisedString
+---@param caption LocalisedString? nil: none in the table (it's on its own line above)
 ---@param help string help key: an info icon whose tooltip explains the section
 ---@param headers LocalisedString[] the headers of columns 2 and on
 local function detail_table(parent, caption, help, headers)
@@ -2602,8 +2671,8 @@ local function detail_table(parent, caption, help, headers)
     tbl.style.horizontal_spacing = 10
     tbl.style.vertical_spacing = 0
     tbl.style.top_margin = 6
-    local row = { { type = "label", caption = { "", caption, " [img=info]" },
-        tooltip = { "gui.bottleneck-calc-extreme-help-" .. help }, style = "bold_label" } }
+    -- no caption: the section's caption is on its own line above (detail_caption)
+    local row = { caption and section_header(parent.player_index, caption, help) or { type = "label", caption = "" } }
     for i, h in ipairs(headers) do
         -- { caption, help = key }: a header with its own info icon
         if (h.help) then
@@ -2627,6 +2696,19 @@ render_prod = function(s)
     end
     holder.clear()
     local job, result, id = s.prod_job, s.result, s.detail_item
+    if (not gui.section_open(s, "prod")) then
+        local item = nil
+        for _, e in ipairs(result and result.items or {}) do
+            if (e.id == id) then
+                item = e
+            end
+        end
+        if (item and item.needed > 0) then
+            detail_separator(holder)
+            detail_caption(holder, { "gui.bottleneck-calc-extreme-detail-prod" }, "prod")
+        end
+        return
+    end
     if (not job or job.result ~= result or job.id ~= id) then
         return
     end
@@ -2715,6 +2797,222 @@ render_prod = function(s)
             flib_gui.add(holder, { type = "label", caption = { "gui.bottleneck-calc-extreme-detail-prod-loop" },
                 style_mods = { font_color = color_grey, single_line = false } })
         end
+    end
+end
+
+--- An item or fluid as rich text ("" for anything else).
+---@param node Rates.Node?
+---@return string
+local function node_rich_text(node)
+    local signal = node and node_signal(node)
+    if (not signal or signal.type == "entity") then
+        return ""
+    end
+    if (signal.quality and signal.quality ~= "normal") then
+        return "[" .. signal.type .. "=" .. signal.name .. ",quality=" .. signal.quality .. "]"
+    end
+    return "[" .. signal.type .. "=" .. signal.name .. "]"
+end
+
+--- "the past 23 minutes" / "the past 2.5 hours"
+---@param ticks integer
+local function span_text(ticks)
+    local minutes = ticks / 3600
+    if (minutes < 1.5) then
+        return { "gui.bottleneck-calc-extreme-detail-down-span-minute" }
+    elseif (minutes < 90) then
+        return { "gui.bottleneck-calc-extreme-detail-down-span-minutes", tostring(math.floor(minutes + 0.5)) }
+    end
+    return { "gui.bottleneck-calc-extreme-detail-down-span-hours", string.format("%.1f", minutes / 60) }
+end
+
+--- The Downstream "past hour" tooltip: how hard the group ran, and how it was found out.
+---@param r BCE.DownRow
+---@param span integer? ticks the craft counts cover
+local function down_hour_tooltip(r, span)
+    local ran, x = string.format("%.1f", r.ran), string.format("%.1f", r.x)
+    if (r.why == "count") then
+        return { "gui.bottleneck-calc-extreme-detail-down-hour-count", ran, x, span_text(span or 0) }
+    end
+    return { "gui.bottleneck-calc-extreme-detail-down-hour-exact-" .. r.why, ran, x, node_rich_text(r.why_node) }
+end
+
+--- The Downstream section's countdown to its first count, in seconds, with how many buildings
+--- wait for it.
+---@param job table
+local function down_first_note(job)
+    return { "gui.bottleneck-calc-extreme-detail-down-first-note", tostring(job.gathering),
+        tostring(math.max(1, math.ceil((job.first_at - game.tick) / 60))) }
+end
+
+--- Waiting for the first count: the seconds left in its note, in place.
+---@param player LuaPlayer
+function gui.update_down_wait(player)
+    local s = gui.get_storage(player)
+    local holder = s.gui and s.gui.flow_down
+    local job = s.down_job
+    if (not holder or not holder.valid or not job or not job.first_at or job.phase ~= "done") then
+        return
+    end
+    local function walk(el)
+        local tags = el.tags
+        if (tags and tags.down_note) then
+            el.caption = down_first_note(job)
+        end
+        for _, c in ipairs(el.children) do
+            walk(c)
+        end
+    end
+    walk(holder)
+end
+
+--- The report's Downstream section: the groups that consumed the item beyond what the plan
+--- wants from them over the past hour, biggest first. "Calculating" until its job is done.
+---@param s BCE.PlayerStorage
+render_down = function(s)
+    local holder = s.gui and s.gui.flow_down
+    if (not holder or not holder.valid) then
+        return
+    end
+    holder.clear()
+    local job, result, id = s.down_job, s.result, s.detail_item
+    local caption = { "gui.bottleneck-calc-extreme-detail-down" }
+    if (not gui.section_open(s, "down")) then
+        local found = false
+        for _, e in ipairs(result and result.items or {}) do
+            found = found or e.id == id
+        end
+        if (found) then
+            detail_separator(holder)
+            detail_caption(holder, caption, "down")
+        end
+        return
+    end
+    if (not job or job.result ~= result or job.id ~= id) then
+        return
+    end
+    detail_separator(holder)
+    if (job.phase ~= "done") then
+        detail_caption(holder, caption, "down")
+        flib_gui.add(holder, { type = "label", style_mods = { font_color = color_grey },
+            caption = { gui.projects_running(s) and "gui.bottleneck-calc-extreme-detail-prod-waiting"
+                or "gui.bottleneck-calc-extreme-detail-prod-calculating" } })
+        return
+    end
+    -- buildings not counted yet (the first count is still to come): a note at the bottom
+    local waiting = (job.gathering or 0) > 0 and job.first_at
+    if (#job.list == 0) then
+        detail_caption(holder, caption, "down")
+        if (waiting) then
+            flib_gui.add(holder, { type = "label", caption = down_first_note(job), tags = { down_note = true },
+                style_mods = { font_color = color_grey, single_line = false } })
+        else
+            flib_gui.add(holder, { type = "label", caption = { "gui.bottleneck-calc-extreme-detail-down-none" } })
+        end
+        return
+    end
+    local items = {} ---@type table<string, BCE.Item>
+    for _, e in ipairs(result.items) do
+        items[e.id] = e
+    end
+    local ui = api.node.gui_default(items[id] and items[id].node or job.list[1].row.amounts[1].node)
+    local function amt(x)
+        return api.gui.gui_amount_text(ui, x)
+    end
+    local compact = s.is_pinned == true
+    local headers = { { { "gui.bottleneck-calc-extreme-detail-col-past-hour" }, help = "down-hour" },
+        { "gui.bottleneck-calc-extreme-detail-col-runs" } }
+    if (not compact) then
+        headers[#headers + 1] = { { "gui.bottleneck-calc-extreme-detail-col-right-now" }, help = "down-now" }
+    end
+    headers[#headers + 1] = { "gui.bottleneck-calc-extreme-detail-col-through" }
+    if (not compact) then
+        headers[#headers + 1] = { "gui.bottleneck-calc-extreme-detail-col-for" }
+        headers[#headers + 1] = { { "gui.bottleneck-calc-extreme-detail-col-chain" }, help = "down-chain" }
+    end
+    -- the caption on its own line, like the Items pane's sections: the columns are many
+    detail_caption(holder, caption, "down")
+    local tbl = detail_table(holder, nil, "down", headers)
+    for c = 2, compact and 3 or 4 do
+        tbl.style.column_alignments[c] = "right"
+    end
+    local max_rows = settings.get_player_settings(holder.player_index)["bottleneck-calc-extreme-max-rows"].value --[[@as integer]]
+    for i, r in ipairs(job.list) do
+        if (i > max_rows) then
+            flib_gui.add(holder, { type = "label", caption = { "gui.bottleneck-calc-extreme-more", tostring(#job.list - max_rows) } })
+            break
+        end
+        local icons = detail_row_icons({ ri = r.ri, row = r.row, have = r.have })
+        local hour = { type = "label", caption = amt(r.draw), tooltip = down_hour_tooltip(r, job.span) }
+        local runs = runs_cell({ x = r.x, have = r.have, row = r.row })
+        local through = { type = "label", caption = "" }
+        local via = r.via and items[r.via]
+        if (via) then
+            through = detail_item_button(via.node, r.via, via)
+            if (r.via == id) then
+                through.style = "flib_slot_button_green"
+            end
+        end
+        if (compact) then
+            flib_gui.add(tbl, { icons, detail_gap(hour), runs, through })
+        else
+            -- right now: the buildings working this moment, past what the plan runs
+            local live = detail.read_live(r.row, nil, nil)
+            local now = { type = "flow", style = "packed_horizontal_flow", style_mods = { vertical_align = "center" },
+                tooltip = { "gui.bottleneck-calc-extreme-detail-down-now-tooltip", tostring(live.working), tostring(live.total),
+                    string.format("%.1f", r.x) },
+                { type = "label", caption = amt(math.max(0, live.working - r.x) * r.per), ignored_by_interaction = true },
+                { type = "label", caption = " " .. live.working .. "/" .. live.total, ignored_by_interaction = true,
+                    style_mods = { font_color = color_grey } } }
+            local makes = { type = "flow", style = "packed_horizontal_flow", style_mods = { vertical_align = "center" } }
+            if (r.sink) then
+                makes[1] = { type = "label", caption = { "gui.bottleneck-calc-extreme-detail-down-sink" },
+                    style_mods = { font_color = color_grey }, tooltip = { "gui.bottleneck-calc-extreme-detail-down-sink-tooltip" } }
+            end
+            local k = 0
+            for _, pid in ipairs(r.products) do
+                -- (an item neither made nor needed isn't in the results)
+                if (items[pid]) then
+                    k = k + 1
+                    if (k > 3) then
+                        makes[#makes + 1] = { type = "label", caption = "…" }
+                        break
+                    end
+                    makes[#makes + 1] = detail_item_button(items[pid].node, pid, items[pid])
+                end
+            end
+            local chain = { type = "flow", style = "packed_horizontal_flow", style_mods = { vertical_align = "center" } }
+            for j, f in ipairs(r.followers) do
+                if (j > 4) then
+                    chain[#chain + 1] = { type = "label", caption = { "", "+", tostring(#r.followers - 4) },
+                        tooltip = { "gui.bottleneck-calc-extreme-detail-down-chain-more", tostring(#r.followers - 4) } }
+                    break
+                end
+                local icon = create_node_icon(api.configuration.gui_recipe(f.row.conf), nil, recipe_pipette(f.row.conf))
+                if (icon[1]) then
+                    icon[1].style_mods = { size = 28 }
+                end
+                local tip = { "gui.bottleneck-calc-extreme-detail-down-follower-tooltip", tostring(math.floor(f.have + 0.5)), amt(f.draw) }
+                local target = (icon[1] and icon[1].ignored_by_interaction == false) and icon[1] or icon
+                target.tooltip = target.tooltip and { "", target.tooltip, "\n", tip } or tip
+                chain[#chain + 1] = icon
+            end
+            flib_gui.add(tbl, { icons, detail_gap(hour), runs, now, through, makes, chain })
+        end
+    end
+    -- how long the craft counts cover, when not about an hour
+    local note, note_tags = nil, nil
+    if (waiting) then
+        note, note_tags = down_first_note(job), { down_note = true }
+    elseif (job.span and (job.span < 50 * 3600 or job.span > 75 * 3600)) then
+        note = { "gui.bottleneck-calc-extreme-detail-down-span-note", span_text(job.span) }
+    end
+    if (note) then
+        flib_gui.add(holder, { type = "label", caption = note, tags = note_tags, style_mods = { font_color = color_grey, single_line = false } })
+    end
+    if (not job.settled) then
+        flib_gui.add(holder, { type = "label", caption = { "gui.bottleneck-calc-extreme-detail-prod-loop" },
+            style_mods = { font_color = color_grey, single_line = false } })
     end
 end
 
@@ -3042,7 +3340,12 @@ render_detail = function(parent, s, result)
     -- once its job is done (on a big base that takes a few dozen ticks)
     s.gui.flow_prod = parent.add({ type = "flow", direction = "vertical" })
     local player = game.get_player(parent.player_index)
-    if (player and item and item.needed > 0) then
+    if (player and item and item.needed > 0 and not gui.section_open(s, "prod")) then
+        -- collapsed: not started (control.lua doesn't step one already running)
+        if (s.prod_job and (s.prod_job.result ~= result or s.prod_job.id ~= d.id)) then
+            s.prod_job = nil
+        end
+    elseif (player and item and item.needed > 0) then
         local job = s.prod_job
         if (not job or job.result ~= result or job.id ~= d.id) then
             job = detail.productivity_start(s.scan, result, d.id, player.force)
@@ -3057,6 +3360,23 @@ render_detail = function(parent, s, result)
         s.prod_job = nil
     end
     render_prod(s)
+
+    -- the groups that consumed it beyond the plan over the past hour: in its own flow, worked
+    -- out after Productivity
+    s.gui.flow_down = parent.add({ type = "flow", direction = "vertical" })
+    if (player and item and not gui.section_open(s, "down")) then
+        if (s.down_job and (s.down_job.result ~= result or s.down_job.id ~= d.id)) then
+            s.down_job = nil
+        end
+    elseif (player and item) then
+        local job = s.down_job
+        if (not job or job.result ~= result or job.id ~= d.id) then
+            s.down_job = detail.downstream_start(s.scan, result, d.id, player.force)
+        end
+    else
+        s.down_job = nil
+    end
+    render_down(s)
 end
 
 -- ---------------------------------------------------------------------------
@@ -3412,6 +3732,12 @@ function gui.render(player, result)
         return a.id < b.id
     end)
     ui.label_status.caption = status_caption(result, short, compact)
+    if (ui.small) then
+        ui.small = nil
+        if (not compact) then
+            s.recenter = game.tick
+        end
+    end
 
     render_targets(player, s, ui)
     render_projects(s)

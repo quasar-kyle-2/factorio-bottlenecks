@@ -19,7 +19,7 @@ data:extend({
         type = "int-setting",
         name = "bottleneck-calc-extreme-max-rows",
         setting_type = "runtime-per-user",
-        default_value = 150,
+        default_value = 50,
         minimum_value = 10,
         maximum_value = 5000,
         order = "c",

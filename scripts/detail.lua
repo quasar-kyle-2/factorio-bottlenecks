@@ -598,7 +598,7 @@ local MAX_PASSES = 200
 ---@field scan BCE.Scan
 ---@field result BCE.Result
 ---@field force LuaForce
----@field phase "flows" | "charge" | "equations" | "order" | "solve" | "draw" | "modules" | "done"
+---@field phase "flows" | "charge" | "equations" | "order" | "solve" | "draw" | "modules" | "groups" | "done"
 ---@field i integer
 ---@field work integer units done so far
 ---@field counted table<string, true>
@@ -625,8 +625,9 @@ local MAX_PASSES = 200
 ---@param result BCE.Result
 ---@param id string
 ---@param force LuaForce
+---@param down boolean? the Downstream section's job instead (detail.downstream_start)
 ---@return BCE.ProdJob
-function detail.productivity_start(scan, result, id, force)
+function detail.productivity_start(scan, result, id, force, down)
     local counted = {}
     for _, e in ipairs(result.items) do
         if (e.mode == "counted") then
@@ -636,7 +637,7 @@ function detail.productivity_start(scan, result, id, force)
     return { id = id, scan = scan, result = result, force = force, phase = "flows", i = 1, work = 0,
         counted = counted, made = {}, used = {}, running = {}, any_children = {}, charge = {},
         vars = {}, eq = {}, rexpr = {}, sccs = {}, cost = { [id] = 1 }, draw = {}, pull = {}, list = {},
-        pulling = 0, settled = true }
+        pulling = 0, settled = true, down = down or nil }
 end
 
 --- Step 1: what the plan makes and uses of each node, row by row.
@@ -711,6 +712,25 @@ local function step_charge(job, ri)
     local list, total = binding, wb
     if (#binding == 0) then
         list, total = all, wa
+    end
+    if (job.down and #list > 0) then
+        -- Downstream: all of it on the group's main product when the plan uses it up, else
+        -- evenly, so a byproduct doesn't carry a share of what the group is there to make
+        local main = job.result.main_of and job.result.main_of[ri]
+        local pick = nil
+        for _, c in ipairs(list) do
+            if (c.id == main) then
+                pick = c
+            end
+        end
+        if (pick) then
+            list, total = { { id = pick.id, w = 1 } }, 1
+        else
+            for _, c in ipairs(list) do
+                c.w = 1
+            end
+            total = #list
+        end
     end
     if (total > 0) then
         local eq = job.eq
@@ -1113,6 +1133,416 @@ local function step_modules(job, ri, surface)
     return PROD_INFO_WORK
 end
 
+-- ---------------------------------------------------------------------------
+-- Downstream: the building groups that consumed the item, directly or through their
+-- ingredients, beyond what the plan wants from them, over the past hour
+--
+-- The same job as Productivity up to the costs (each item's cost in the item, up the plan's
+-- chain), except that a group's costs go on its main product. Then each group's past hour, with
+-- nothing sampled between looks:
+--
+-- * Crafting machines count their crafts (products_finished, productivity's bonus crafts
+--   included). Each Refresh and each Downstream job reads every count (a "mark", in storage); so
+--   does loading into the game, and every 5 minutes while the window is open with its Downstream
+--   section collapsed or not shown. The difference from the newest mark
+--   at least an hour old (or the oldest, if at least 5 minutes old) is what each building did
+--   since: crafts / (1 + productivity) x recipe energy /
+--   crafting speed is its time at full speed. Exact.
+-- * Anything else (labs, mining drills, or no mark old enough yet): the surface's production
+--   statistics. A group can't have run more than the least that its products were made, or its
+--   ingredients used, allows (per building at full speed), nor more than its buildings. When the
+--   item that sets that limit has no other group making (or using) it, targets included, the
+--   limit is what the group did. Otherwise it only says the group could have done all of it,
+--   which tells nothing (a sinkhole voids in seconds what a factory uses in an hour): "can't
+--   tell", listed after the rows that are known.
+--
+--   draw = (that, less what the plan runs) x the item one building's inputs cost
+--
+-- Malls (groups that make only things the plan doesn't count) are left out: they stop once
+-- stocked. So are groups the plan runs at 10% or more: their extra output backs up, or feeds a
+-- group further along that is listed (a costlier maker doing a cheaper one's work shows in
+-- Made by: runs against now). A group whose biggest-cost ingredient is the main product of another listed group
+-- higher in the list follows that one and is shown in its row: its draw goes through that group
+-- already.
+
+--- Work units a statistics read counts for.
+local STAT_WORK = 20
+--- Groups run at least this share of their buildings for the targets aren't listed.
+local DOWN_RUNS = 0.1
+--- Work units a building's craft count counts for.
+local CRAFT_WORK = 5
+--- A mark this old is a full hour back (ticks).
+local MARK_HOUR = 60 * 60 * 60
+--- The youngest mark worth counting from (ticks), when none is an hour old: the first count
+--- comes this soon after the first mark (sooner is too rough: one craft of a slow recipe
+--- looks like a building running flat out).
+local MARK_MIN = 5 * 60 * 60
+--- While the window is open but its Downstream section isn't, a mark is also taken when the last
+--- one is this old (ticks), so a count is about an hour long when the section is opened.
+detail.MARK_EVERY = 5 * 60 * 60
+--- Marks kept per surface: an hour of them, one every MARK_EVERY, and some to spare.
+local MARKS_MAX = 16
+--- Entity types with a craft count.
+local CRAFTING_TYPES = { ["assembling-machine"] = true, ["furnace"] = true, ["rocket-silo"] = true }
+
+---@class BCE.CraftMark
+---@field tick integer
+---@field c table<integer, integer> unit number -> products_finished
+
+--- Reads every crafting machine's craft count in the scan and keeps it as a mark of its
+--- surface (not within a minute of the last one, which stays). Returns it.
+---@param scan BCE.Scan
+---@return BCE.CraftMark
+function detail.mark_crafts(scan)
+    local c = {}
+    for _, row in ipairs(scan.rows) do
+        for _, entity in ipairs(row.entities or {}) do
+            if (entity.valid and CRAFTING_TYPES[entity.type]) then
+                c[entity.unit_number] = entity.products_finished
+            end
+        end
+    end
+    local mark = { tick = game.tick, c = c }
+    storage.craft_marks = storage.craft_marks or {}
+    local list = storage.craft_marks[scan.surface_index] or {}
+    storage.craft_marks[scan.surface_index] = list
+    local last = list[#list]
+    if (not last or mark.tick - last.tick >= 3600) then
+        list[#list + 1] = mark
+    end
+    -- older than the newest one an hour back: not needed any more
+    local base = 0
+    for i, m in ipairs(list) do
+        if (mark.tick - m.tick >= MARK_HOUR) then
+            base = i
+        end
+    end
+    for _ = 2, base do
+        table.remove(list, 1)
+    end
+    while (#list > MARKS_MAX) do
+        table.remove(list, 2)
+    end
+    return mark
+end
+
+--- Ticks since the last mark of a surface (huge: none).
+---@param surface_index integer
+---@return number
+function detail.mark_age(surface_index)
+    local list = storage.craft_marks and storage.craft_marks[surface_index]
+    local last = list and list[#list]
+    return last and (game.tick - last.tick) or math.huge
+end
+
+--- A mark of each surface a player has scanned (their latest scan): on loading into the game.
+function detail.mark_all()
+    local done = {}
+    for _, s in pairs(storage.players or {}) do
+        local scan = s.scan
+        if (scan and not done[scan.surface_index] and game.get_surface(scan.surface_index)) then
+            done[scan.surface_index] = true
+            detail.mark_crafts(scan)
+        end
+    end
+end
+
+--- The mark to count from: the newest one at least an hour old, else the oldest at least 10
+--- minutes old.
+---@param surface_index integer
+---@return BCE.CraftMark?
+local function base_mark(surface_index)
+    local list = storage.craft_marks and storage.craft_marks[surface_index] or {}
+    local best = nil
+    for _, m in ipairs(list) do
+        local age = game.tick - m.tick
+        if (age >= MARK_HOUR) then
+            best = m
+        end
+    end
+    local oldest = list[1]
+    if (not best and oldest and game.tick - oldest.tick >= MARK_MIN) then
+        best = oldest
+    end
+    return best
+end
+
+--- A group's time at full speed since the base mark, in buildings' worth: nil and why not
+--- ("type": a building with no craft count; "first": no mark old enough).
+---@param job BCE.ProdJob
+---@param row BCE.Row
+---@return number? ran
+---@return string? why_not
+---@return integer work
+local function counted_ran(job, row)
+    local base, now = job.base, job.now
+    if (not base) then
+        return nil, "first", 1
+    end
+    local conf = row.conf
+    if (conf and conf.type == "meta" and conf.children) then
+        conf = conf.children[1]
+    end
+    local fallback = conf and conf.recipe
+    local work, n = 0, 0
+    for _, entity in ipairs(row.entities or {}) do
+        if (entity.valid) then
+            if (not CRAFTING_TYPES[entity.type]) then
+                return nil, "type", n * CRAFT_WORK + 1
+            end
+            n = n + 1
+            local u = entity.unit_number
+            -- not in the base mark: built since, so all its crafts are new
+            local done = (now.c[u] or entity.products_finished) - (base.c[u] or 0)
+            if (done > 0) then
+                local recipe = entity.get_recipe() or fallback
+                local speed = entity.crafting_speed
+                if (recipe and speed > 0) then
+                    work = work + done / (1 + entity.productivity_bonus) * recipe.energy / speed
+                end
+            end
+        end
+    end
+    if (n == 0) then
+        return nil, "type", 1
+    end
+    return work / ((now.tick - base.tick) / 60), nil, n * CRAFT_WORK + 1
+end
+
+---@class BCE.DownRow
+---@field ri integer
+---@field row BCE.Row
+---@field have number
+---@field x number
+---@field per number item per second one building at full speed costs
+---@field ran number buildings' worth over the past hour (at most, unless exact)
+---@field exact boolean counted, or the statistics are its alone (always: other groups aren't listed)
+---@field why "count" | "have" | "made" | "used" what sets ran
+---@field why_not string? why it isn't counted: "type" (no craft count), "first" (no mark old enough)
+---@field why_node Rates.Node? the item whose statistics set it
+---@field draw number item per second beyond the plan, over the past hour
+---@field via string? the ingredient most of it goes through
+---@field main string? its main product
+---@field sink boolean it makes no items or fluids
+---@field products string[] what it makes that the plan counts
+---@field followers BCE.DownRow[] the groups that follow it
+---@field up BCE.DownRow?
+
+--- Statistics key of a node ("i:name:quality" or "f:name": a fluid's temperatures share one),
+--- with the name to read it by and the statistics to read.
+---@param node Rates.Node
+local function stats_key(node, istats, fstats)
+    if (node.type == "item" and node.item) then
+        local q = node.quality and node.quality.name or "normal"
+        return "i:" .. node.item.name .. ":" .. q, { name = node.item.name, quality = q }, istats
+    end
+    local fluid = (node.type == "fluid" and node.fluid) or (node.type == "any" and node.details and node.details.fluid)
+    if (fluid) then
+        return "f:" .. fluid.name, fluid.name, fstats
+    end
+    return nil
+end
+
+--- What one unit of an ingredient costs in the item (a fluid at any temperature: its
+--- temperatures, by how much of each the plan makes).
+---@param job BCE.ProdJob
+---@param a table
+---@return number
+local function input_cost(job, a)
+    if (a.id == job.id) then
+        return 1
+    end
+    local cost, made = job.cost, job.made
+    if (cost[a.id]) then
+        return cost[a.id]
+    end
+    local children = job.any_children[a.id]
+    if (not children and a.node.type == "any") then
+        children = {}
+        for _, child in ipairs(a.node.children or {}) do
+            children[#children + 1] = api.node.get_id(child)
+        end
+    end
+    if (not children) then
+        return 0
+    end
+    local w, c = 0, 0
+    for _, cid in ipairs(children) do
+        w = w + (made[cid] or 0)
+    end
+    if (w > 0) then
+        for _, cid in ipairs(children) do
+            local m = made[cid] or 0
+            if (m > 0) then
+                c = c + ((cid == job.id) and 1 or (cost[cid] or 0)) * m / w
+            end
+        end
+    end
+    return c
+end
+
+--- Downstream, a group at a time: its products and ingredients in the statistics (each read
+--- once), and who else makes or uses them.
+---@param job BCE.ProdJob
+---@param ri integer
+---@param surface LuaSurface
+---@return integer work
+local function down_group(job, ri, surface)
+    local row = job.scan.rows[ri]
+    if (#(row.entities or {}) == 0) then
+        return 1
+    end
+    if (not job.flow) then
+        job.flow, job.key_node, job.groups, job.makers, job.users = {}, {}, {}, {}, {}
+        job.istats = job.force.get_item_production_statistics(surface)
+        job.fstats = job.force.get_fluid_production_statistics(surface)
+    end
+    local flow, work = job.flow, #row.amounts + 1
+    local out, inp = {}, {}
+    local n_out, n_counted = 0, 0
+    for _, a in ipairs(row.amounts) do
+        local k, name, stats = stats_key(a.node, job.istats, job.fstats)
+        -- products are items and fluids (a lab's research is neither)
+        if (a.amount > 0 and k) then
+            n_out = n_out + 1
+            if (job.counted[a.id]) then
+                n_counted = n_counted + 1
+            end
+        end
+        if (k and flow[k] == nil) then
+            local ok, made, used = pcall(function()
+                local hour = defines.flow_precision_index.one_hour
+                return stats.get_flow_count({ name = name, category = "input", precision_index = hour, count = true }) / 3600,
+                    stats.get_flow_count({ name = name, category = "output", precision_index = hour, count = true }) / 3600
+            end)
+            flow[k] = ok and { made = made, used = used } or false
+            job.key_node[k] = a.node
+            work = work + 2 * STAT_WORK
+        end
+        if (k and flow[k]) then
+            if (a.amount > 0) then
+                out[k] = (out[k] or 0) + a.amount
+            elseif (a.amount < 0) then
+                inp[k] = (inp[k] or 0) - a.amount
+            end
+        end
+    end
+    for k in pairs(out) do
+        job.makers[k] = (job.makers[k] or 0) + 1
+    end
+    for k in pairs(inp) do
+        job.users[k] = (job.users[k] or 0) + 1
+    end
+    if (not row.is_target and not (n_out > 0 and n_counted == 0)) then
+        local ran, why_not, w = counted_ran(job, row)
+        job.groups[#job.groups + 1] = { ri = ri, out = out, inp = inp, sink = n_out == 0, ran = ran, why_not = why_not }
+        work = work + w
+    end
+    return work
+end
+
+--- Downstream, the end: each group's past hour and draw, best first, and the chains.
+---@param job BCE.ProdJob
+---@return integer work
+local function down_rank(job)
+    local result, rows = job.result, job.scan.rows
+    local flow, makers, users = job.flow or {}, job.makers or {}, job.users or {}
+    local list, work, gathering = {}, 1, 0
+    for _, g in ipairs(job.groups or {}) do
+        local ri, row = g.ri, rows[g.ri]
+        local have = result.row_have and result.row_have[ri] or row.count_max
+        local ran, why, why_k = have, "have", nil
+        if (g.ran) then
+            ran, why = math.min(g.ran, have), "count"
+        end
+        for k, amount in pairs(why == "count" and {} or g.out) do
+            local b = flow[k].made / amount
+            if (b < ran) then
+                ran, why, why_k = b, "made", k
+            end
+        end
+        for k, amount in pairs(why == "count" and {} or g.inp) do
+            local b = flow[k].used / amount
+            if (b < ran) then
+                ran, why, why_k = b, "used", k
+            end
+        end
+        local x = result.row_x and result.row_x[ri] or 0
+        local per, via, via_v = 0, nil, 0
+        for _, a in ipairs(row.amounts) do
+            if (a.amount < 0) then
+                local v = -a.amount * input_cost(job, a)
+                per = per + v
+                if (v > via_v) then
+                    via, via_v = a.id, v
+                end
+            end
+        end
+        work = work + #row.amounts + 1
+        local draw = math.max(0, ran - x) * per
+        -- a group your targets already run (DOWN_RUNS or more) is left out: what it makes
+        -- beyond that backs up, or goes to a group further along that is listed itself
+        local exact = why == "count" or (why == "made" and makers[why_k] == 1) or (why == "used" and users[why_k] == 1)
+        if (draw > 1e-6 and not (have > 0 and x / have >= DOWN_RUNS)) and not exact then
+            -- can't tell: not listed. Waiting for the first count: counted in the note
+            if (g.why_not == "first") then
+                gathering = gathering + #(row.entities or {})
+            end
+        elseif (draw > 1e-6 and not (have > 0 and x / have >= DOWN_RUNS)) then
+            local products = {}
+            for _, a in ipairs(row.amounts) do
+                if (a.amount > 0 and job.counted[a.id]) then
+                    products[#products + 1] = a.id
+                end
+            end
+            list[#list + 1] = { ri = ri, row = row, have = have, x = x, per = per, ran = ran,
+                exact = exact, why = why, why_not = g.why_not, why_node = why_k and job.key_node[why_k], draw = draw, via = via,
+                main = result.main_of and result.main_of[ri], sink = g.sink, products = products, followers = {} }
+        end
+    end
+    table.sort(list, function(a, b)
+        if (a.draw ~= b.draw) then return a.draw > b.draw end
+        return a.ri < b.ri
+    end)
+    -- chains: follow the biggest-cost ingredient to the listed group that makes it as its main
+    -- product (the biggest draw of those), when that one is higher in the list: a smaller group
+    -- never hides a bigger one, and there are no loops
+    local by_main, rank = {}, {}
+    for k, r in ipairs(list) do
+        rank[r] = k
+        if (r.main and not by_main[r.main]) then
+            by_main[r.main] = r
+        end
+    end
+    for _, r in ipairs(list) do
+        local up = r.via and by_main[r.via]
+        if (up and rank[up] < rank[r]) then
+            r.up = up
+        end
+    end
+    local heads, head_of = {}, {}
+    for _, r in ipairs(list) do
+        -- the one above it is done already
+        local h = r.up and head_of[r.up] or r
+        head_of[r] = h
+        if (h == r) then
+            heads[#heads + 1] = r
+        else
+            h.followers[#h.followers + 1] = r
+        end
+    end
+    for _, r in ipairs(list) do
+        r.up = nil
+    end
+    job.list, job.beyond, job.gathering = heads, #list, gathering
+    -- the working tables aren't needed any more
+    job.made, job.used, job.charge, job.cost, job.any_children = nil, nil, nil, nil, nil
+    job.vars, job.eq, job.rexpr, job.sccs = nil, nil, nil, nil
+    job.flow, job.key_node, job.groups, job.makers, job.users, job.istats, job.fstats = nil, nil, nil, nil, nil, nil, nil
+    job.base, job.now = nil, nil
+    return work + #list
+end
+
 --- Runs a job for up to `budget` work units. True when it's done: the answer is in job.list,
 --- job.pulling and job.settled.
 ---@param job BCE.ProdJob
@@ -1163,10 +1593,22 @@ function detail.productivity_step(job, budget)
                     end
                 end
                 job.pulling = #job.pull
-                job.modules = unlocked_prod_modules(job.force)
-                job.phase, job.i = "modules", 1
+                if (job.down) then
+                    job.phase, job.i = "groups", 1
+                else
+                    job.modules = unlocked_prod_modules(job.force)
+                    job.phase, job.i = "modules", 1
+                end
             else
                 used = step_draw(job, job.running[job.i])
+                job.i = job.i + 1
+            end
+        elseif (job.phase == "groups") then
+            if (job.i > #rows) then
+                used = down_rank(job)
+                job.phase = "done"
+            else
+                used = down_group(job, job.i, surface)
                 job.i = job.i + 1
             end
         elseif (job.phase == "modules") then
@@ -1191,6 +1633,27 @@ function detail.productivity_step(job, budget)
     return job.phase == "done"
 end
 
+--- The Downstream section's job: step it with detail.productivity_step. When it's done, job.list
+--- holds the chain heads (BCE.DownRow, the known ones first, biggest draw first), job.beyond how
+--- many groups went past the plan, job.span the ticks the craft counts cover (nil: none yet;
+--- then job.first_at is the tick a new job can count), and job.settled is as for Productivity.
+---@param scan BCE.Scan
+---@param result BCE.Result
+---@param id string
+---@param force LuaForce
+---@return BCE.ProdJob
+function detail.downstream_start(scan, result, id, force)
+    local job = detail.productivity_start(scan, result, id, force, true)
+    job.base = base_mark(scan.surface_index)
+    job.now = detail.mark_crafts(scan)
+    job.span = job.base and (job.now.tick - job.base.tick) or nil
+    if (not job.base) then
+        -- the first count: start again once the oldest mark is old enough
+        job.first_at = storage.craft_marks[scan.surface_index][1].tick + MARK_MIN
+    end
+    return job
+end
+
 --- All of it at once (tests).
 ---@param scan BCE.Scan
 ---@param result BCE.Result
@@ -1205,5 +1668,7 @@ function detail.productivity(scan, result, id, force)
     detail.productivity_step(job, math.huge)
     return job.list, job.pulling, job.settled, job.work
 end
+
+detail.read_live = read_live
 
 return detail

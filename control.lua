@@ -144,6 +144,8 @@ local function run_scan(player, cold)
         scanned[id] = s.targets[id]
     end
     s.scanned_targets = scanned
+    -- every crafting machine's craft count, for the item report's Downstream section
+    detail.mark_crafts(s.scan)
     start_solve(player, from)
 end
 
@@ -409,14 +411,39 @@ script.on_event({
 
 -- names in each player's language for the Items pane's search (scripts/search.lua)
 script.on_event(defines.events.on_string_translated, search.on_string_translated)
-script.on_event({ defines.events.on_player_joined_game, defines.events.on_player_locale_changed }, search.on_player_joined_game)
+script.on_event({ defines.events.on_player_joined_game, defines.events.on_player_locale_changed }, function(e)
+    search.on_player_joined_game(e)
+    -- a craft count mark for the item report's Downstream section (single player: on_tick)
+    if (e.name == defines.events.on_player_joined_game) then
+        detail.mark_all()
+    end
+end)
+
+--- A craft count mark is due on loading into the game (not in storage: each load starts with it).
+local load_mark_pending = true
 
 script.on_event(defines.events.on_tick, function(e)
     search.on_tick(e)
     if (not storage.players) then
         return
     end
+    -- craft counts for the item report's Downstream section: once on loading a single-player
+    -- game (multiplayer: on_player_joined_game, so every peer does the same)
+    if (load_mark_pending) then
+        load_mark_pending = false
+        if (not game.is_multiplayer()) then
+            detail.mark_all()
+        end
+    end
     for player_index, s in pairs(storage.players) do
+        -- the window grew from the small "working it out" box: center it again (a tick later,
+        -- once its new size is known)
+        if (s.recenter and s.recenter < e.tick) then
+            s.recenter = nil
+            if (s.gui and s.gui.wnd_main and s.gui.wnd_main.valid) then
+                s.gui.wnd_main.force_auto_center()
+            end
+        end
         -- everything waits while the window is closed, and carries on where it was when it opens
         local owner = game.get_player(player_index)
         if (owner and owner.valid and not gui.is_open(owner)) then
@@ -476,15 +503,45 @@ script.on_event(defines.events.on_tick, function(e)
                 gui.update_projects(player)
             end
         end
+        -- craft counts while the window is open but Downstream isn't (open, its jobs read them)
+        if (e.tick % 60 == 0 and s.scan and not (s.detail_item and gui.section_open(s, "down"))
+                and detail.mark_age(s.scan.surface_index) >= detail.MARK_EVERY) then
+            detail.mark_crafts(s.scan)
+        end
         -- the report's Productivity section, a little each tick; it waits while projects are tried
         local job = s.prod_job
-        if (job and job.phase ~= "done" and not gui.projects_running(s)) then
+        if (job and job.phase ~= "done" and not gui.projects_running(s) and gui.section_open(s, "prod")) then
             if (job.result ~= s.result or job.id ~= s.detail_item) then
                 s.prod_job = nil
             elseif (detail.productivity_step(job, detail.PROD_WORK_PER_TICK)) then
                 local player = game.get_player(player_index)
                 if (player and player.valid) then
                     gui.update_prod(player)
+                end
+            end
+        end
+        -- then its Downstream section, the same way
+        local down = s.down_job
+        if (down and down.phase == "done" and down.first_at and gui.section_open(s, "down")
+                and down.result == s.result and down.id == s.detail_item and s.scan) then
+            -- waiting for its first count: on time, start again; meanwhile the time left in its note
+            local player = game.get_player(player_index)
+            if (player and player.valid and e.tick >= down.first_at) then
+                s.down_job = detail.downstream_start(s.scan, s.result, down.id, player.force)
+                gui.update_down(player)
+            elseif (player and player.valid and e.tick % 60 == 0) then
+                gui.update_down_wait(player)
+            end
+            down = s.down_job
+        end
+        if (down and down.phase ~= "done" and not gui.projects_running(s) and gui.section_open(s, "down")
+                and not (s.prod_job and s.prod_job.phase ~= "done" and gui.section_open(s, "prod"))) then
+            if (down.result ~= s.result or down.id ~= s.detail_item) then
+                s.down_job = nil
+            elseif (detail.productivity_step(down, detail.PROD_WORK_PER_TICK)) then
+                local player = game.get_player(player_index)
+                if (player and player.valid) then
+                    gui.update_down(player)
                 end
             end
         end
@@ -645,7 +702,7 @@ script.on_configuration_changed(function()
         end
         -- scans hold prototypes and node ids that may be stale after mod changes
         for _, s in pairs(storage.players) do
-            s.scan, s.built, s.solved, s.result, s.gui, s.prod_job, s.proj_job = nil, nil, nil, nil, nil, nil, nil
+            s.scan, s.built, s.solved, s.result, s.gui, s.prod_job, s.proj_job, s.down_job = nil, nil, nil, nil, nil, nil, nil, nil
             s.make_more, s.void_section = nil, nil
             -- without a scan a stopped window would show no targets: scan again on open
             s.stopped = nil

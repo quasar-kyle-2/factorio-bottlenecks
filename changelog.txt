@@ -17,10 +17,22 @@ Date: 2026-12-03
     - Item report: buildings with their output full now show what fills it, for example
       "4 output full (hydrogen chloride)", often a byproduct nothing takes. Hover over its icon
       for the usual item tooltip
+    - Item report: new "Potential inefficiencies" section: buildings that took the item over the
+      past hour, directly or through its ingredients, beyond what your targets need from them,
+      the biggest first. Some are leaks (they don't feed your targets at all), others costlier
+      routes to your targets. Counted from each building's own craft counter (a quick read of
+      each building at each Refresh, on loading the game, and every 5 minutes while the window
+      is open with the section collapsed), so a group jammed right now keeps its place if it ran
+      for most of the hour. Also shows what each takes right now, which ingredient
+      carries it, and the groups further along the same chain
   Changes:
+    - Item report: section captions are beige like the Items pane's. Productivity and Potential
+      inefficiencies have an arrow to collapse them, and aren't worked out until you expand them
+      again. Both start collapsed
     - Item report: "Made by" now comes before "Goes to"
     - Item report: "Made by" and "Goes to" list as many rows as your "Maximum rows per section"
       setting, instead of 15
+    - "Maximum rows per section" now defaults to 50 instead of 150
     - Used-up fuel cells and other leftovers of special fuels (the ones traced as inputs) now come
       only from buildings burning that fuel. Before, a recipe could use them for free when nothing
       in your factory made them. With "Restrict voiding" on they may pile up unused only when
@@ -35,6 +47,8 @@ Date: 2026-12-03
       cost (was 2%), and in the running cost column at least 2% of the plan's running cost (was
       1%), so small savings show shorter bars
   Bugfixes:
+    - The window is centered again when it grows from the small box shown while it first works
+      out what your targets need, instead of running off the bottom right of the screen
     - With "Restrict voiding" on, a large factory's analysis could break down partway through:
       targets at 0% and a long "Holding back your targets" list of items that weren't the real
       problem. The analysis now stays accurate, and the list shows the few items really holding
