@@ -3234,7 +3234,7 @@ render_detail = function(parent, s, result)
             if (compact) then
                 flib_gui.add(tbl, {
                     icons,
-                    detail_gap({ type = "label", caption = p.x and difference_caption(p.per_building * p.have, p.rate, amt) or "",
+                    detail_gap({ type = "label", caption = p.x and difference_caption(p.can_make, p.rate, amt) or "",
                         tooltip = not p.x and { "gui.bottleneck-calc-extreme-detail-not-for-targets-tooltip-made" } or nil }),
                     runs_cell(p),
                     new_cell(p.ri, true),
@@ -3244,7 +3244,7 @@ render_detail = function(parent, s, result)
                 local held_back = runs_under_while_others_over(p, d.producers)
                 flib_gui.add(tbl, {
                     icons,
-                    detail_gap({ type = "label", caption = amt(p.per_building * p.have) }),
+                    detail_gap({ type = "label", caption = amt(p.can_make) }),
                     { type = "label", caption = p.x and (held_back and { "", "[img=info] ", amt(p.rate) } or amt(p.rate)) or "",
                         tooltip = not p.x and { "gui.bottleneck-calc-extreme-detail-not-for-targets-tooltip-made" }
                             or (held_back and { "gui.bottleneck-calc-extreme-detail-held-back-tooltip" }) or nil },

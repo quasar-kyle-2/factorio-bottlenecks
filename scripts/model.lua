@@ -2335,7 +2335,8 @@ function model.results(built, scan, speeds)
                     if (x > 0) then
                         t_made[a.id] = (t_made[a.id] or 0) + a.amount * x
                     end
-                    t_cap[a.id] = (t_cap[a.id] or 0) + a.amount * (speeds[row.key] or 1) * row.count_max
+                    -- at the speed set, but past 100% it counts buildings you don't have yet
+                    t_cap[a.id] = (t_cap[a.id] or 0) + a.amount * math.min(speeds[row.key] or 1, 1) * row.count_max
                 elseif (x > 0 or a.id == main) then
                     local e = item(a.id)
                     e.made = e.made + a.amount * x
@@ -2403,12 +2404,20 @@ function model.results(built, scan, speeds)
         end
     end
     -- what the targets make for the chain (the MOX reactor's spent fuel for its separator): a
-    -- target runs at the speed set, never above, so that is its capacity
+    -- target runs at the speed set, never above, so that is its capacity. Its "can make" counts
+    -- even when nothing needs it (a target's own product): the item report shows it.
     for id, made in pairs(t_made) do
         local e = items[id]
         if (e and e.needed > 0) then
             e.made = e.made + made
-            e.capacity = e.capacity + (t_cap[id] or 0)
+        end
+    end
+    local t_cap_done = {} ---@type table<string, true>
+    for id, cap in pairs(t_cap) do
+        local e = items[id]
+        if (e) then
+            e.capacity = e.capacity + cap
+            t_cap_done[id] = true
         end
     end
 
@@ -2454,6 +2463,13 @@ function model.results(built, scan, speeds)
                     list[#list + 1] = e
                 end
             end
+        end
+    end
+    -- the targets' products listed only just now, as outside
+    for id, cap in pairs(t_cap) do
+        local e = items[id]
+        if (e and not t_cap_done[id]) then
+            e.capacity = e.capacity + cap
         end
     end
     table.sort(list, function(a, c) return a.id < c.id end)

@@ -310,7 +310,19 @@ function detail.build(scan, result, id)
                         return p < q
                     end)
                     consumers[#consumers + 1] = d
-                elseif (not row.is_target) then
+                else
+                    -- a target's own product is made by the target too (its runs and new columns
+                    -- stay blank: the plan doesn't size targets)
+                    d.can_make = d.per_building * have
+                    if (row.is_target) then
+                        -- at the speed set, as in the item's "can make" (model.lua)
+                        for _, tg in ipairs(result.targets or {}) do
+                            if (tg.row == row) then
+                                d.can_make = d.can_make * math.min(tg.speed or 1, 1)
+                                break
+                            end
+                        end
+                    end
                     d.byproducts, d.short_inputs, d.other_inputs = {}, {}, {}
                     local unlimited = {}
                     for _, b in ipairs(row.amounts) do

@@ -89,6 +89,9 @@ Date: 2026-12-03
     - An item that only a target makes, used by the rest of the chain, showed 0% coverage although
       the plan had it covered (spent MOX reactor fuel in Pyanodon's, when the MOX reactor is a
       target)
+    - Item report: an item one of your targets makes said "Nothing on this surface makes it". The
+      target now shows under "Made by" with its buildings' status, and "can make" counts it at
+      the speed you set (at most 100%: past that, the extra is buildings you don't have yet)
 ---------------------------------------------------------------------------------------------------
 Version: 2.1.0
 Date: 2026-11-30
