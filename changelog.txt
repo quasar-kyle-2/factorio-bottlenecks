@@ -63,6 +63,16 @@ Date: 2026-12-03
     - Projects: a full green bar in the "Saves" column now takes at least 4% of the plan's build
       cost (was 2%), and in the running cost column at least 2% of the plan's running cost (was
       1%), so small savings show shorter bars
+    - Buildings that differ only in their fuel are now one group. Before, BOFs on coal and BOFs on
+      coarse coal (or with an empty fuel slot) were separate groups, so the plan could idle one
+      of them at random, which then showed under Potential inefficiencies, and a Refresh could
+      change how many groups there were. Fuels with a choice of many (coal and the like, burned
+      gases) stay free. Special fuels that leave nothing behind, such as drill heads and
+      Pyanodon's fuel rods, count as the lowest tier one you can craft: the one whose recipe
+      needs the least research (more energy breaks a tie), so drill heads rather than mega drill
+      heads, and fuel rod mk01 rather than mk05, which costs more per MJ. Fuels that
+      leave something behind, such as fuel cells, still make separate groups, since each needs its
+      own chain to deal with what's left. Suggested new buildings in Projects burn the same fuel
   Bugfixes:
     - The window is centered again when it grows from the small box shown while it first works
       out what your targets need, instead of running off the bottom right of the screen

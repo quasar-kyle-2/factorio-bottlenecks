@@ -224,9 +224,8 @@ end
 local SPECIAL_FUEL_MAX = 8
 local fuel_count = nil ---@type table<string, integer>?
 
----@param item LuaItemPrototype
----@return boolean
-local function special_fuel(item)
+---@return table<string, integer> fuel category -> fuels in it
+local function fuel_counts()
     if (not fuel_count) then
         fuel_count = {}
         for _, it in pairs(prototypes.item) do
@@ -238,6 +237,20 @@ local function special_fuel(item)
             end
         end
     end
+    return fuel_count
+end
+
+--- A fuel category of the player's free choice (more than SPECIAL_FUEL_MAX fuels).
+---@param category string
+---@return boolean
+local function free_category(category)
+    return (fuel_counts()[category] or 0) > SPECIAL_FUEL_MAX
+end
+
+---@param item LuaItemPrototype
+---@return boolean
+local function special_fuel(item)
+    local fuel_count = fuel_counts()
     local ok, cats = pcall(function() return item.fuel_categories end)
     if (not ok or not cats or #cats == 0) then
         return false
@@ -416,6 +429,7 @@ end
 ---@field is_target boolean
 ---@field count_max integer
 ---@field count_groups table<string, integer>?
+---@field old_keys table<string, true>? a target's keys before group_fuel (2.1.1), for its saved speed
 ---@field entity_ids integer[]
 ---@field entities LuaEntity[] same order as entity_ids
 ---@field amounts { id: string, node: Rates.Node, amount: number }[]
@@ -431,6 +445,7 @@ end
 ---@field planned_changes integer ghosts, queued upgrades and pending module requests counted in
 ---@field lane_rate number? items per second on one lane of the best belt unlocked (model.lane_rate)
 ---@field to_fuel table<string, true>? items and fluids one recipe turns into fuel (model.to_fuel)
+---@field fuel_picks table<string, string | false>? fuel category -> the fuel its buildings burn (fuel_picker)
 ---@field no_recycle table<string, true>? used-up fuel nothing can recycle (model.no_recycle)
 
 --- Running cost ("rent", ongoing, per building-second), YAFC's definition of work: 0.02 per item
@@ -723,6 +738,202 @@ function model.tech_signature(force)
     return string.format("%d/%d/%d/%d/%.12g/%.12g", researched, levels, enabled, h, prod, bonus)
 end
 
+--- Research depth: the longest chain of prerequisites from a technology back to one with none
+--- (which is 1). A recipe enabled from the start is 0, else the shallowest technology unlocking
+--- it. Prototypes only, so it never changes during a game.
+local tech_depth_cache = nil ---@type table<string, integer>?
+local recipe_techs_cache = nil ---@type table<string, string[]>?
+
+---@param name string technology
+---@return integer
+local function tech_depth(name)
+    tech_depth_cache = tech_depth_cache or {}
+    local d = tech_depth_cache[name]
+    if (d) then
+        return d
+    end
+    tech_depth_cache[name] = 1 -- a guard, should prerequisites ever loop
+    d = 0
+    local tech = prototypes.technology[name]
+    for pre, _ in pairs(tech and tech.prerequisites or {}) do
+        d = math.max(d, tech_depth(pre))
+    end
+    tech_depth_cache[name] = d + 1
+    return d + 1
+end
+
+---@param recipe LuaRecipePrototype
+---@return number tier (math.huge: no technology unlocks it)
+local function recipe_tier(recipe)
+    if (recipe.enabled) then
+        return 0
+    end
+    if (not recipe_techs_cache) then
+        recipe_techs_cache = {}
+        for tname, tech in pairs(prototypes.technology) do
+            for _, e in ipairs(tech.effects or {}) do
+                if (e.type == "unlock-recipe" and e.recipe) then
+                    local list = recipe_techs_cache[e.recipe] or {}
+                    recipe_techs_cache[e.recipe] = list
+                    list[#list + 1] = tname
+                end
+            end
+        end
+    end
+    local tier = math.huge
+    for _, tname in ipairs(recipe_techs_cache[recipe.name] or {}) do
+        tier = math.min(tier, tech_depth(tname))
+    end
+    return tier
+end
+
+--- Fuels of one category, when the category is special (special_fuel) and none of its fuels
+--- leaves anything behind (drill heads, fuel rods): the player puts the best one in, so a
+--- building on any of them is one group. More energy isn't better (Py's fuel rod mk05 costs more
+--- per MJ than mk01), so the group burns the lowest tier one the force can craft: the one an
+--- unlocked recipe makes with the least research depth (recipe_tier), most energy breaking a tie.
+--- That depends only on research, so it holds from one Refresh to the next. Categories whose
+--- fuels leave something (fuel cells, auogs) are separate chains, kept as they are. The picks are
+--- kept with the scan (fuel_picks), so new buildings suggested later burn the same.
+---@param force LuaForce
+---@param picks table<string, string | false> fuel category -> its fuel (false: not merged), filled in
+---@return fun(category: string): LuaItemPrototype? the fuel the category's buildings burn (nil: not merged)
+local function fuel_picker(force, picks)
+    return function(category)
+        local picked = picks[category]
+        if (picked ~= nil) then
+            return picked and prototypes.item[picked] or nil
+        end
+        local wanted = {} ---@type table<string, LuaItemPrototype>
+        local whole, any = true, false
+        for _, it in pairs(prototypes.item) do
+            if ((it.fuel_value or 0) > 0) then
+                local ok, cats = pcall(function() return it.fuel_categories end)
+                for _, cat in pairs(ok and cats or {}) do
+                    if (cat == category) then
+                        if (it.burnt_result or not special_fuel(it)) then
+                            whole = false
+                        end
+                        wanted[it.name], any = it, true
+                    end
+                end
+            end
+        end
+        local best, best_tier = nil, math.huge ---@type LuaItemPrototype?, number
+        if (whole and any) then
+            for name, r in pairs(force.recipes) do
+                local proto = r.enabled and prototypes.recipe[name]
+                if (proto and not proto.hidden) then
+                    local used = {} ---@type table<string, true>
+                    for _, ing in ipairs(proto.ingredients) do
+                        used[ing.name] = true
+                    end
+                    for _, p in ipairs(proto.products) do
+                        -- made, not handed back (fuel a breeding recipe takes and returns)
+                        local it = p.type == "item" and not used[p.name] and wanted[p.name]
+                        if (it) then
+                            local tier = recipe_tier(proto)
+                            if (tier < best_tier or (tier == best_tier and best and it.fuel_value > best.fuel_value)
+                                    or (tier == best_tier and best and it.fuel_value == best.fuel_value and it.name < best.name)) then
+                                best, best_tier = it, tier
+                            end
+                        end
+                    end
+                end
+            end
+        end
+        picks[category] = best and best.name or false
+        return best
+    end
+end
+
+---@param conf Rates.Configuration
+---@return LuaEntityPrototype?
+local function conf_entity(conf)
+    while (conf and conf.type == "meta") do
+        conf = conf.children and conf.children[1]
+    end
+    return conf and conf.entity
+end
+
+--- The building's fuel as a group sees it: a free fuel (coal and the like, a burned fluid, or
+--- anything in a building that also takes free fuel) isn't part of the group, and a fuel of a
+--- merged category (fuel_picker) is that category's best fuel, also for a building whose fuel
+--- slot is empty or mixed. So buildings that differ only in what was in their fuel slot at the
+--- scan are one group, everywhere: in the plan, the solver and the window.
+---@param conf Rates.Configuration
+---@param pick fun(category: string): LuaItemPrototype? fuel_picker
+---@return Rates.Configuration
+local function group_fuel(conf, pick)
+    if (conf.type ~= "meta" or (not conf.fuel and #conf.children == 1)) then
+        -- no fuel read (empty or mixed slot): a building taking one merged category burns its best
+        local entity = conf_entity(conf)
+        local burner = entity and entity.burner_prototype
+        if (burner and burner.fuel_inventory_size > 0) then
+            local only = nil ---@type string?
+            for cat, _ in pairs(burner.fuel_categories or {}) do
+                if (only) then
+                    return conf
+                end
+                only = cat
+            end
+            local best = only and pick(only)
+            if (best) then
+                ---@type Rates.Configuration.Meta
+                return { type = "meta", children = { conf }, fuel = {
+                    type = "item-fuel", item = best, quality = prototypes.quality.normal,
+                    produce_burnt_result = burner.burnt_inventory_size > 0 } }
+            end
+        end
+        return conf
+    end
+    local children, changed = conf.children, false
+    if (not conf.fuel) then
+        -- a machine that may run any of several recipes: each has its own fuel
+        children = {}
+        for i, child in ipairs(conf.children) do
+            children[i] = group_fuel(child, pick)
+            changed = changed or children[i] ~= child
+        end
+    end
+    local fuel = conf.fuel
+    if (fuel and fuel.type == "fluid-fuel") then
+        fuel = nil
+    elseif (fuel and fuel.type == "item-fuel") then
+        local entity = conf_entity(conf)
+        local burner = entity and entity.burner_prototype
+        local free = not special_fuel(fuel.item)
+        for cat, _ in pairs(burner and burner.fuel_categories or {}) do
+            free = free or free_category(cat)
+        end
+        if (free) then
+            fuel = nil
+        else
+            local best = nil ---@type LuaItemPrototype?
+            for _, cat in pairs(fuel.item.fuel_categories or {}) do
+                best = best or pick(cat)
+            end
+            if (best and (best.name ~= fuel.item.name or fuel.quality.name ~= "normal")) then
+                fuel = { type = "item-fuel", item = best, quality = prototypes.quality.normal,
+                    produce_burnt_result = fuel.produce_burnt_result }
+            end
+        end
+    end
+    if (fuel == conf.fuel and not changed) then
+        return conf
+    end
+    if (fuel == nil and #children == 1 and not conf.selection and not conf.children_suggested_factors) then
+        return children[1]
+    end
+    local copy = {} ---@type Rates.Configuration.Meta
+    for k, v in pairs(conf) do
+        copy[k] = v
+    end
+    -- sw-rates-lib keeps a configuration's id on it
+    copy.children, copy.fuel, copy.id = children, fuel, nil
+    return copy
+end
+
 ---@param surface LuaSurface
 ---@param force LuaForce
 ---@param target_ids table<integer, true>
@@ -815,6 +1026,8 @@ function model.scan(surface, force, target_ids, use_analyzer)
     end
 
     local farm_drill = farm_drills(list, surface, force)
+    local fuel_picks = {} ---@type table<string, string | false>
+    local pick = fuel_picker(force, fuel_picks)
     local target_entities, target_without_conf = 0, 0
     local function read_all()
         for _, entity in ipairs(list) do
@@ -826,6 +1039,10 @@ function model.scan(surface, force, target_ids, use_analyzer)
             local conf = api.configuration.get_from_entity(entity, { use_ghosts = true, analyzer_inputs = inputs })
             if (conf and conf.type == "mining-drill" and not conf.resource and farm_drill[entity.unit_number]) then
                 conf.resource = farm_drill[entity.unit_number]
+            end
+            local raw_id = conf and api.configuration.get_id(conf)
+            if (conf) then
+                conf = group_fuel(conf, pick)
             end
             if (conf) then
                 if (conf.type == "meta" and #conf.children > 1 and not is_target) then
@@ -841,6 +1058,7 @@ function model.scan(surface, force, target_ids, use_analyzer)
                     local key = api.configuration.get_id(conf)
                     if (is_target) then
                         key = "target|" .. key
+                        raw_id = "target|" .. raw_id
                     end
                     local cargo, cargo_key = nil, ""
                     if (conf.type == "crafting-machine" and not (conf.recipe and farm_recipes()[conf.recipe.name])) then
@@ -848,8 +1066,13 @@ function model.scan(surface, force, target_ids, use_analyzer)
                     end
                     if (cargo) then
                         key = key .. "|cargo=" .. cargo_key
+                        raw_id = raw_id .. "|cargo=" .. cargo_key
                     end
                     local row = get_row(key, conf, is_target, cargo)
+                    if (raw_id ~= key and is_target) then
+                        row.old_keys = row.old_keys or {}
+                        row.old_keys[raw_id] = true
+                    end
                     row.count_max = row.count_max + 1
                     row.entity_ids[#row.entity_ids + 1] = entity.unit_number
                     row.entities[#row.entities + 1] = entity
@@ -880,6 +1103,7 @@ function model.scan(surface, force, target_ids, use_analyzer)
         tech_sig = model.tech_signature(force),
         to_fuel = model.to_fuel(force),
         no_recycle = model.no_recycle(force),
+        fuel_picks = fuel_picks,
     }
 end
 
@@ -2578,8 +2802,12 @@ local function candidates_start(scan, built, force, surface)
             table.insert(by_cat[c], ei)
         end
     end
+    local picks = {}
+    for k, v in pairs(scan.fuel_picks or {}) do
+        picks[k] = v
+    end
     return { force = force, surface = surface, lane = scan.lane_rate, entities = entities, by_cat = by_cat, recipes = recipes,
-        sig = sig, modules = modules }
+        sig = sig, modules = modules, fuel_picks = picks }
 end
 
 --- Tries every recipe × building pair (under a second on a large Py base, so in one tick).
@@ -2602,7 +2830,9 @@ local function candidates_find(cjob, built)
                 local cconf = { type = "crafting-machine", entity = e.entity, quality = e.quality,
                     module_effects = new_building_modules(cjob.modules, e.entity, proto), recipe = proto,
                     recipe_quality = e.quality }
-                local ok, raw = pcall(api.configuration.get_production, cconf,
+                -- with the fuel a scanned one would be taken to burn (group_fuel)
+                local fconf = group_fuel(cconf, fuel_picker(cjob.force, cjob.fuel_picks or {}))
+                local ok, raw = pcall(api.configuration.get_production, fconf,
                     { force = cjob.force, surface = cjob.surface, use_pollution = false })
                 if (ok and raw) then
                     raw = farm_amounts(cconf, raw)
@@ -2882,7 +3112,7 @@ model.SHOW_ALTERNATIVES = 10
 ---@return { id: string, node: Rates.Node, amount: number }[]?
 ---@return number? hassle
 local function building_output(ctx, conf)
-    local ok, raw = pcall(api.configuration.get_production, conf,
+    local ok, raw = pcall(api.configuration.get_production, group_fuel(conf, fuel_picker(ctx.force, ctx.fuel_picks or {})),
         { force = ctx.force, surface = ctx.surface, use_pollution = false })
     if (not ok or not raw) then
         return nil

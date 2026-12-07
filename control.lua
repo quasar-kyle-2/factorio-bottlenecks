@@ -138,6 +138,17 @@ local function run_scan(player, cold)
 
     s.scan = model.scan(surface, player.force --[[@as LuaForce]], target_ids,
         setting(player, "use-analyzer") --[[@as boolean]])
+    -- a target's speed saved under its key from before fuel stopped splitting groups (2.1.1)
+    for _, row in ipairs(s.scan.rows) do
+        for old in pairs(row.old_keys or {}) do
+            for _, speeds in ipairs({ s.speeds or {}, s.pending_speeds or {} }) do
+                if (speeds[old] and not speeds[row.key]) then
+                    speeds[row.key] = speeds[old]
+                end
+                speeds[old] = nil
+            end
+        end
+    end
     -- with the entities, so Undo can put back removed ones
     local scanned = {} ---@type table<integer, LuaEntity>
     for id in pairs(target_ids) do
