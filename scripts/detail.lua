@@ -1207,10 +1207,12 @@ local MARK_HOUR = 60 * 60 * 60
 --- comes this soon after the first mark (sooner is too rough: one craft of a slow recipe
 --- looks like a building running flat out).
 local MARK_MIN = 5 * 60 * 60
---- While the window is open but its Downstream section isn't, a mark is also taken when the last
---- one is this old (ticks), so a count is about an hour long when the section is opened.
+--- Marks are kept at least this far apart (ticks). While the window is open but its Downstream
+--- section isn't, a mark is also taken when the last one is this old, so a count is about an
+--- hour long when the section is opened.
 detail.MARK_EVERY = 5 * 60 * 60
---- Marks kept per surface: an hour of them, one every MARK_EVERY, and some to spare.
+--- Marks kept per surface: an hour of them, one every MARK_EVERY, and some to spare. Kept far
+--- enough apart, an hour never comes near this, so the cap never eats the mark an hour back.
 local MARKS_MAX = 16
 --- Entity types with a craft count.
 local CRAFTING_TYPES = { ["assembling-machine"] = true, ["furnace"] = true, ["rocket-silo"] = true }
@@ -1220,7 +1222,7 @@ local CRAFTING_TYPES = { ["assembling-machine"] = true, ["furnace"] = true, ["ro
 ---@field c table<integer, integer> unit number -> products_finished
 
 --- Reads every crafting machine's craft count in the scan and keeps it as a mark of its
---- surface (not within a minute of the last one, which stays). Returns it.
+--- surface (not within MARK_EVERY of the last one, which stays). Returns it either way.
 ---@param scan BCE.Scan
 ---@return BCE.CraftMark
 function detail.mark_crafts(scan)
@@ -1237,7 +1239,9 @@ function detail.mark_crafts(scan)
     local list = storage.craft_marks[scan.surface_index] or {}
     storage.craft_marks[scan.surface_index] = list
     local last = list[#list]
-    if (not last or mark.tick - last.tick >= 3600) then
+    -- kept far apart: a mark a minute would fill the cap, which then ate every mark that could
+    -- grow an hour old, and the count reached back to the first mark, hours ago
+    if (not last or mark.tick - last.tick >= detail.MARK_EVERY) then
         list[#list + 1] = mark
     end
     -- older than the newest one an hour back: not needed any more
