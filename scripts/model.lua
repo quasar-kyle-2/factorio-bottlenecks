@@ -1978,6 +1978,7 @@ end
 ---@field void_why string? for "default": "supply" | "target" | "fuel" | "to_fuel" | "other"
 ---@field blocking number? "Restrict voiding" on and a target held back: what voiding this item would gain
 ---@field blocking_unused true? with blocking: nothing in the chain uses it
+---@field outside true? made by a scanned building, but the plan neither makes nor uses it, nor is it marked or blocking
 ---@field needed number per second, used by the target chain at the chosen speeds
 ---@field made number per second, made at those rates (needed plus what comes along anyway)
 ---@field capacity number per second, what the buildings used to make it make at 100%
@@ -2204,6 +2205,30 @@ function model.results(built, scan, speeds)
             end
             if (e.needed > 0 or e.made > 0 or e.blocking or e.void == "override") then
                 list[#list + 1] = e
+            end
+        end
+    end
+    -- what your buildings make but the plan leaves alone (a byproduct that keeps a recipe out of
+    -- the plan, say): listed too, marked outside, so the Items pane's search finds it to
+    -- right-click and the item report shows it among a building's byproducts
+    local listed = {} ---@type table<string, true>
+    for _, e in ipairs(list) do
+        listed[e.id] = true
+    end
+    for _, row in ipairs(rows) do
+        for _, a in ipairs(row.amounts) do
+            local id = a.id
+            if (a.amount > 0 and not listed[id] and nodes[id]) then
+                listed[id] = true
+                local n = nodes[id]
+                local t = n.node.type
+                local m = modes[id]
+                if ((t == "item" or t == "fluid") and not (n.children and #n.children > 0)
+                        and (m == "counted" or (m == "ignored" and built.defaults[id] == "counted"))) then
+                    local e = item(id)
+                    e.needed, e.made, e.coverage, e.outside = 0, 0, nil, true
+                    list[#list + 1] = e
+                end
             end
         end
     end

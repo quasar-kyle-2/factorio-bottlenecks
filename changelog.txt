@@ -32,6 +32,23 @@ Date: 2026-12-03
     - Item report: "Made by" now comes before "Goes to"
     - Item report: "Made by" and "Goes to" list as many rows as your "Maximum rows per section"
       setting, instead of 15
+    - Item report: items you set to unlimited in the Items pane now show as green icons in the
+      "outputs" and "byproducts" columns, after the others. Before, they were left out, so a
+      building could look like it made less than it does
+    - Items pane: items you set to unlimited stay listed under Unlimited even when nothing uses
+      them, so you can always right-click them back to counted. Before, they could disappear
+    - Items pane: while you search, items your buildings make that your targets don't need at
+      all show up under a new "Not needed" section, so you can right-click them. With Restrict
+      voiding checked, a byproduct that can't be voided can keep a better recipe from being
+      used, and before, that byproduct couldn't be found anywhere to mark voidable
+    - Items pane: voidable items your targets don't need now say "not needed" instead of "not in
+      the plan"
+    - Item report: those items now also show among a building's byproducts in "Made by"
+    - Item report: a building with more than 3 byproducts shows the first 2 and an arrow that
+      shows all of them (and an arrow to fold them again). Before, the rest were cut off. A
+      row you open stays open
+    - Item report: Potential inefficiencies leaves out groups your targets run at 1% of their
+      buildings or more, instead of 10%, so the list is shorter
     - "Maximum rows per section" now defaults to 50 instead of 150
     - Used-up fuel cells and other leftovers of special fuels (the ones traced as inputs) now come
       only from buildings burning that fuel. Before, a recipe could use them for free when nothing

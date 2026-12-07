@@ -73,6 +73,18 @@ local refresh_white = {
     flags = { "gui-icon" },
 }
 
+-- "<": core's expand arrow (">") mirrored, to fold a row's byproducts back up in the item report
+---@type data.SpritePrototype
+local collapse_left = {
+    type = "sprite",
+    name = "bottleneck-calc-extreme-collapse-left",
+    filename = "__bottleneck-calc-extreme__/graphics/expand-left.png",
+    priority = "extra-high-no-scale",
+    size = 32,
+    mipmap_count = 2,
+    flags = { "gui-icon" },
+}
+
 -- Follows the player's pipette binding; pipettes items and buildings shown in the window.
 ---@type data.CustomInputPrototype
 local pipette = {
@@ -82,7 +94,7 @@ local pipette = {
     key_sequence = "",
 }
 
-data:extend({ tool, shortcut, custom_input, refresh_white, pipette })
+data:extend({ tool, shortcut, custom_input, refresh_white, collapse_left, pipette })
 
 -- the item report's expand/collapse arrows: flat until hovered
 data.raw["gui-style"].default["bce_expand_collapse_button"] = {

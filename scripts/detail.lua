@@ -31,6 +31,14 @@ local detail = {}
 ---@param node Rates.Node
 ---@return string? "item" | "fluid"
 ---@return string? name
+--- Shown as an output or byproduct: counted, or set to unlimited by the player (drawn grey).
+--- Things unlimited by default (water, power, heat) stay hidden.
+---@param e BCE.Item?
+---@return boolean
+local function listed_output(e)
+    return e ~= nil and (e.mode == "counted" or (e.mode == "ignored" and e.default_mode == "counted"))
+end
+
 local function node_name(node)
     if (node.type == "item") then
         return "item", node.item.name
@@ -289,11 +297,14 @@ function detail.build(scan, result, id)
                     d.products = {}
                     for _, b in ipairs(row.amounts) do
                         local e = items[b.id]
-                        if (b.amount > 0 and e and e.mode == "counted") then
+                        if (b.amount > 0 and listed_output(e)) then
                             d.products[#d.products + 1] = b.id
                         end
                     end
+                    -- the player's unlimited ones last
                     table.sort(d.products, function(p, q)
+                        local ip, iq = items[p].mode ~= "counted", items[q].mode ~= "counted"
+                        if (ip ~= iq) then return iq end
                         local cp, cq = items[p].coverage or math.huge, items[q].coverage or math.huge
                         if (cp ~= cq) then return cp < cq end
                         return p < q
@@ -301,12 +312,15 @@ function detail.build(scan, result, id)
                     consumers[#consumers + 1] = d
                 elseif (not row.is_target) then
                     d.byproducts, d.short_inputs, d.other_inputs = {}, {}, {}
+                    local unlimited = {}
                     for _, b in ipairs(row.amounts) do
                         local e = items[b.id]
                         if (b.id ~= id and e) then
                             if (b.amount > 0) then
                                 if (e.mode == "counted") then
                                     d.byproducts[#d.byproducts + 1] = b.id
+                                elseif (listed_output(e)) then
+                                    unlimited[#unlimited + 1] = b.id
                                 end
                             elseif (e.mode == "counted" and e.coverage and e.coverage < 1) then
                                 d.short_inputs[#d.short_inputs + 1] = b.id
@@ -314,6 +328,9 @@ function detail.build(scan, result, id)
                                 d.other_inputs[#d.other_inputs + 1] = b.id
                             end
                         end
+                    end
+                    for _, u in ipairs(unlimited) do
+                        d.byproducts[#d.byproducts + 1] = u
                     end
                     producers[#producers + 1] = d
                 end
@@ -630,7 +647,8 @@ local MAX_PASSES = 200
 function detail.productivity_start(scan, result, id, force, down)
     local counted = {}
     for _, e in ipairs(result.items) do
-        if (e.mode == "counted") then
+        -- not the ones outside the plan: these jobs follow what the plan makes
+        if (e.mode == "counted" and not e.outside) then
             counted[e.id] = true
         end
     end
@@ -1159,7 +1177,7 @@ end
 --   draw = (that, less what the plan runs) x the item one building's inputs cost
 --
 -- Malls (groups that make only things the plan doesn't count) are left out: they stop once
--- stocked. So are groups the plan runs at 10% or more: their extra output backs up, or feeds a
+-- stocked. So are groups the plan runs at 1% or more: their extra output backs up, or feeds a
 -- group further along that is listed (a costlier maker doing a cheaper one's work shows in
 -- Made by: runs against now). A group whose biggest-cost ingredient is the main product of another listed group
 -- higher in the list follows that one and is shown in its row: its draw goes through that group
@@ -1168,7 +1186,7 @@ end
 --- Work units a statistics read counts for.
 local STAT_WORK = 20
 --- Groups run at least this share of their buildings for the targets aren't listed.
-local DOWN_RUNS = 0.1
+local DOWN_RUNS = 0.01
 --- Work units a building's craft count counts for.
 local CRAFT_WORK = 5
 --- A mark this old is a full hour back (ticks).

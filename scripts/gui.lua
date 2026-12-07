@@ -25,6 +25,7 @@ local main_window_name = "bottleneck-calc-extreme_wnd_main"
 ---@field result? BCE.Result
 ---@field recenter? integer the window grew from the small "working it out" box at this tick: control.lua centers it again
 ---@field detail_closed? table<string, true> item report sections collapsed (help key: prod, down)
+---@field byproducts_open? table<string, true> scan row keys whose byproducts the item report shows in full
 ---@field down_job? table the item report's Downstream section being worked out (detail.downstream_start)
 ---@field proj_job? table projects being tried on the solved model (model.whatif_step); paused while their pane is closed
 ---@field projects_open? true the projects pane is shown (Recommend projects); they are only worked out while it is
@@ -901,6 +902,7 @@ end
 
 local on_detail_back_click, on_detail_forward_click, on_detail_refresh_click, on_detail_close_click
 local on_detail_section_click
+local on_byproducts_click
 
 --- A pane with a subheader; with a help key the caption gets an info icon whose tooltip explains it.
 ---@param caption LocalisedString
@@ -1791,7 +1793,7 @@ end
 ---@param help string
 ---@param list BCE.Item[]
 ---@param max_rows integer
----@param kind "short" | "enough" | "used" | "unused" | "blocking" | "voidable"
+---@param kind "short" | "enough" | "used" | "unused" | "blocking" | "voidable" | "outside"
 ---@param compact boolean only the difference column, and fewer rows
 ---@param regrets table<string, { project: BCE.Project, rank: integer }>? short items better handled by a project
 ---@param pending table<string, string|false>? items right-clicked, waiting for Apply
@@ -1826,7 +1828,7 @@ local function item_section(parent, caption, help, list, max_rows, kind, compact
     end
     -- used and made under needed and can make (compact: made - used, in the difference column)
     local used_made = kind == "used" or kind == "unused" or kind == "voidable"
-    local two = kind == "blocking"
+    local two = kind == "blocking" or kind == "outside"
     local columns = (two or compact) and 2 or 5
     local name_width = compact and ITEM_NAME_WIDTH + COMPACT_SHIFT or nil
     local function new_table()
@@ -1875,6 +1877,11 @@ local function item_section(parent, caption, help, list, max_rows, kind, compact
     local tbl = new_table()
 
     local function add_row(t, e)
+        if (kind == "outside") then
+            flib_gui.add(t, { item_icon(e, nil, name_width, pending), { type = "label",
+                caption = { "gui.bottleneck-calc-extreme-row-not-in-plan" }, style_mods = { font_color = color_grey } } })
+            return
+        end
         if (two) then
             local caption = { e.blocking_unused and "gui.bottleneck-calc-extreme-row-blocking-unused"
                 or "gui.bottleneck-calc-extreme-row-blocking" }
@@ -2196,8 +2203,25 @@ on_detail_section_click = function(e)
     end
 end
 
+--- A "Made by" row's byproduct arrow: show all of them, or only the first two, and draw the
+--- report again. Shown in full is remembered per recipe and building (the row's key).
+---@param e EventData.on_gui_click
+on_byproducts_click = function(e)
+    local key = e.element.tags.byproducts_row --[[@as string?]]
+    local s = gui.get_storage(game.get_player(e.player_index) --[[@as LuaPlayer]])
+    if (not key) then
+        return
+    end
+    s.byproducts_open = s.byproducts_open or {}
+    s.byproducts_open[key] = (not s.byproducts_open[key]) or nil
+    if (s.result and s.gui and s.gui.wnd_main.valid and s.gui.table_detail) then
+        render_detail(s.gui.table_detail, s, s.result)
+    end
+end
+
 flib_gui.add_handlers({
     on_detail_section_click = on_detail_section_click,
+    on_byproducts_click = on_byproducts_click,
     on_detail_building_click = on_detail_building_click,
     on_detail_item_click = on_detail_item_click,
     on_detail_close_click = on_detail_close_click,
@@ -2325,10 +2349,15 @@ local function detail_item_button(node, id, item, extra)
     if (voidable_surplus(item)) then
         line({ "gui.bottleneck-calc-extreme-detail-voidable" })
     end
+    -- set to unlimited in the Items pane: still listed where it's made, green like there
+    local unlimited = item ~= nil and item.mode == "ignored" and item.default_mode == "counted"
+    if (unlimited) then
+        line({ "gui.bottleneck-calc-extreme-detail-unlimited-by-you" })
+    end
     line({ "gui.bottleneck-calc-extreme-detail-click-item" })
     return {
         type = "sprite-button",
-        style = "flib_slot_button_default",
+        style = unlimited and "flib_slot_button_green" or "flib_slot_button_default",
         style_mods = { size = 32 },
         sprite = button.sprite,
         quality = button.quality and button.quality.name,
@@ -3164,12 +3193,23 @@ render_detail = function(parent, s, result)
             end
             local icons = detail_row_icons(p)
             local also = { type = "flow", style = "packed_horizontal_flow", style_mods = { vertical_align = "center" } }
-            for k, id in ipairs(p.byproducts or {}) do
-                if (k > 3) then
-                    also[#also + 1] = { type = "label", caption = "…" }
+            -- more than 3: the first 2 and a ">" that shows them all (then a "<" to fold them)
+            local by = p.byproducts or {}
+            local open = s.byproducts_open and s.byproducts_open[p.row.key]
+            local folds = #by > 3
+            for k, id in ipairs(by) do
+                if (folds and not open and k > 2) then
                     break
                 end
                 also[#also + 1] = detail_item_button(items[id].node, id, items[id])
+            end
+            if (folds) then
+                also[#also + 1] = { type = "sprite-button", style = "bce_expand_collapse_button",
+                    sprite = open and "bottleneck-calc-extreme-collapse-left" or "utility/expand",
+                    tooltip = open and { "gui.bottleneck-calc-extreme-detail-byproducts-fewer" }
+                        or { "gui.bottleneck-calc-extreme-detail-byproducts-all", tostring(#by - 2) },
+                    tags = { byproducts_row = p.row.key }, mouse_button_filter = { "left" },
+                    handler = { [defines.events.on_gui_click] = on_byproducts_click } }
             end
             -- inputs: short ones first (lowest coverage first, red), then the rest; at most 4
             local short = { type = "flow", style = "packed_horizontal_flow", style_mods = { vertical_align = "center" } }
@@ -3787,7 +3827,7 @@ draw_items = function(player, s, result)
     local filter = s.items_filter
     local names = filter and search.names(player.index) or nil
 
-    local short, enough, inputs, unlimited, unused, blocking, voidable = {}, {}, {}, {}, {}, {}, {}
+    local short, enough, inputs, unlimited, unused, blocking, voidable, outside = {}, {}, {}, {}, {}, {}, {}, {}
     local in_void = s.void_section or {}
     for _, e in ipairs(result.items) do
         if (filter and not item_matches(e, filter, names)) then
@@ -3803,6 +3843,14 @@ draw_items = function(player, s, result)
             -- left out, their tooltip in the item report says Voidable
             if (e.made >= FLOW_TOL and e.mode == "counted" and e.void ~= "default") then
                 unused[#unused + 1] = e
+            elseif (e.mode == "ignored" and e.default_mode == "counted") then
+                -- set to unlimited by the player: listed even when nothing uses it, so it can be
+                -- right-clicked back to counted
+                unlimited[#unlimited + 1] = e
+            elseif (e.outside and filter) then
+                -- made by your buildings, left out of the plan: only when searched for, to
+                -- right-click (a byproduct keeping its recipe out of the plan)
+                outside[#outside + 1] = e
             end
         elseif (e.mode == "ignored") then
             unlimited[#unlimited + 1] = e
@@ -3829,6 +3877,7 @@ draw_items = function(player, s, result)
     table.sort(inputs, by_type_then_amount)
     table.sort(unlimited, by_type_then_amount)
     table.sort(voidable, function(a, b) return a.id < b.id end)
+    table.sort(outside, by_type_then_amount)
     table.sort(unused, function(a, b)
         if (a.made ~= b.made) then return a.made > b.made end
         return a.id < b.id
@@ -3878,7 +3927,8 @@ draw_items = function(player, s, result)
     item_section(ti, { "gui.bottleneck-calc-extreme-inputs" }, "inputs", inputs, max_rows, "used", compact, nil, s.pending_items)
     item_section(ti, { "gui.bottleneck-calc-extreme-unlimited" }, "unlimited", unlimited, max_rows, "used", compact, nil, s.pending_items)
     item_section(ti, { "gui.bottleneck-calc-extreme-unused", tostring(#unused) }, "unused", unused, max_rows, "unused", compact, nil, s.pending_items)
-    if (filter and #short + #enough + #inputs + #unlimited + #unused + #blocking + #voidable == 0) then
+    item_section(ti, { "gui.bottleneck-calc-extreme-outside", tostring(#outside) }, "outside", outside, max_rows, "outside", compact, nil, s.pending_items)
+    if (filter and #short + #enough + #inputs + #unlimited + #unused + #blocking + #voidable + #outside == 0) then
         flib_gui.add(ti, { type = "label", caption = { "gui.bottleneck-calc-extreme-items-no-match" },
             style_mods = { font_color = color_grey, top_margin = 6 } })
     end
