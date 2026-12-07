@@ -2758,8 +2758,9 @@ render_prod = function(s)
         items[e.id] = e
     end
     local ui = api.node.gui_default(items[id].node)
-    local function amt(x)
-        return api.gui.gui_amount_text(ui, x)
+    local function amt(x, rough)
+        local text = api.gui.gui_amount_text(ui, x)
+        return rough and { "", "~", text } or text
     end
     local compact = s.is_pinned == true
     do
@@ -2796,7 +2797,8 @@ render_prod = function(s)
                         tostring(r.info.slots), tostring(math.ceil(r.have - 1e-6)) } }
                 local status = { type = "label", caption = { "gui.bottleneck-calc-extreme-detail-status-" .. r.status },
                     style_mods = { font_color = status_color[r.status] } }
-                local per_module = { type = "label", caption = amt(r.per_module) }
+                local rough_tip = r.rough and { "gui.bottleneck-calc-extreme-detail-rough-tooltip" } or nil
+                local per_module = { type = "label", caption = amt(r.per_module, r.rough), tooltip = rough_tip }
                 if (compact) then
                     flib_gui.add(tbl, { icons, detail_gap(per_module), modules, status })
                 else
@@ -2817,14 +2819,10 @@ render_prod = function(s)
                             makes[#makes + 1] = button
                         end
                     end
-                    flib_gui.add(tbl, { icons, detail_gap({ type = "label", caption = amt(r.draw) }),
-                        { type = "label", caption = amt(r.saves) }, per_module, modules, status, makes })
+                    flib_gui.add(tbl, { icons, detail_gap({ type = "label", caption = amt(r.draw, r.rough), tooltip = rough_tip }),
+                        { type = "label", caption = amt(r.saves, r.rough), tooltip = rough_tip }, per_module, modules, status, makes })
                 end
             end
-        end
-        if (not job.settled) then
-            flib_gui.add(holder, { type = "label", caption = { "gui.bottleneck-calc-extreme-detail-prod-loop" },
-                style_mods = { font_color = color_grey, single_line = false } })
         end
     end
 end
@@ -2945,8 +2943,9 @@ render_down = function(s)
         items[e.id] = e
     end
     local ui = api.node.gui_default(items[id] and items[id].node or job.list[1].row.amounts[1].node)
-    local function amt(x)
-        return api.gui.gui_amount_text(ui, x)
+    local function amt(x, rough)
+        local text = api.gui.gui_amount_text(ui, x)
+        return rough and { "", "~", text } or text
     end
     local compact = s.is_pinned == true
     local headers = { { { "gui.bottleneck-calc-extreme-detail-col-past-hour" }, help = "down-hour" },
@@ -2972,7 +2971,11 @@ render_down = function(s)
             break
         end
         local icons = detail_row_icons({ ri = r.ri, row = r.row, have = r.have })
-        local hour = { type = "label", caption = amt(r.draw), tooltip = down_hour_tooltip(r, job.span) }
+        local hour_tip = down_hour_tooltip(r, job.span)
+        if (r.rough) then
+            hour_tip = { "", hour_tip, "\n\n", { "gui.bottleneck-calc-extreme-detail-rough-tooltip" } }
+        end
+        local hour = { type = "label", caption = amt(r.draw, r.rough), tooltip = hour_tip }
         local runs = runs_cell({ x = r.x, have = r.have, row = r.row })
         local through = { type = "label", caption = "" }
         local via = r.via and items[r.via]
@@ -2990,7 +2993,7 @@ render_down = function(s)
             local now = { type = "flow", style = "packed_horizontal_flow", style_mods = { vertical_align = "center" },
                 tooltip = { "gui.bottleneck-calc-extreme-detail-down-now-tooltip", tostring(live.working), tostring(live.total),
                     string.format("%.1f", r.x) },
-                { type = "label", caption = amt(math.max(0, live.working - r.x) * r.per), ignored_by_interaction = true },
+                { type = "label", caption = amt(math.max(0, live.working - r.x) * r.per, r.rough), ignored_by_interaction = true },
                 { type = "label", caption = " " .. live.working .. "/" .. live.total, ignored_by_interaction = true,
                     style_mods = { font_color = color_grey } } }
             local makes = { type = "flow", style = "packed_horizontal_flow", style_mods = { vertical_align = "center" } }
@@ -3021,7 +3024,7 @@ render_down = function(s)
                 if (icon[1]) then
                     icon[1].style_mods = { size = 28 }
                 end
-                local tip = { "gui.bottleneck-calc-extreme-detail-down-follower-tooltip", tostring(math.floor(f.have + 0.5)), amt(f.draw) }
+                local tip = { "gui.bottleneck-calc-extreme-detail-down-follower-tooltip", tostring(math.floor(f.have + 0.5)), amt(f.draw, f.rough) }
                 local target = (icon[1] and icon[1].ignored_by_interaction == false) and icon[1] or icon
                 target.tooltip = target.tooltip and { "", target.tooltip, "\n", tip } or tip
                 chain[#chain + 1] = icon
@@ -3038,10 +3041,6 @@ render_down = function(s)
     end
     if (note) then
         flib_gui.add(holder, { type = "label", caption = note, tags = note_tags, style_mods = { font_color = color_grey, single_line = false } })
-    end
-    if (not job.settled) then
-        flib_gui.add(holder, { type = "label", caption = { "gui.bottleneck-calc-extreme-detail-prod-loop" },
-            style_mods = { font_color = color_grey, single_line = false } })
     end
 end
 

@@ -49,6 +49,9 @@ Date: 2026-12-03
       row you open stays open
     - Item report: Potential inefficiencies leaves out groups your targets run at 1% of their
       buildings or more, instead of 10%, so the list is shorter
+    - Item report: Productivity no longer says to treat all its numbers as rough when buildings
+      feed each other in a loop that gives back more than it takes. Instead, only the numbers
+      that come through such a loop show a "~" (hover over one for why)
     - "Maximum rows per section" now defaults to 50 instead of 150
     - Used-up fuel cells and other leftovers of special fuels (the ones traced as inputs) now come
       only from buildings burning that fuel. Before, a recipe could use them for free when nothing

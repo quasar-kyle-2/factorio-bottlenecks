@@ -582,6 +582,7 @@ end
 ---@field status "full" | "part" | "none"
 ---@field info BCE.ProdInfo
 ---@field products string[] what it makes (node ids)
+---@field rough true? its draw uses a cost with no exact answer (job.rough)
 
 --- What an item costs in the reported item, per unit made, through the plan's flows. A
 --- building's draw goes to the products that make it run: the ones the plan uses all of
@@ -648,7 +649,8 @@ local MAX_PASSES = 200
 ---@field modules LuaItemPrototype[]? unlocked productivity modules
 ---@field list BCE.ProdRow[] the answer, best use of a module first
 ---@field pulling integer groups that pull on it at all
----@field settled boolean false: a loop makes more than it uses up, so its costs are rough
+---@field rough table<string, true> costs with no exact answer: in or fed by a loop that makes more than it uses up
+---@field draw_rough table<integer, true> running buildings whose draw uses a rough cost
 
 ---@param scan BCE.Scan
 ---@param result BCE.Result
@@ -667,7 +669,7 @@ function detail.productivity_start(scan, result, id, force, down)
     return { id = id, scan = scan, result = result, force = force, phase = "flows", i = 1, work = 0,
         counted = counted, made = {}, used = {}, running = {}, any_children = {}, charge = {},
         vars = {}, eq = {}, rexpr = {}, sccs = {}, cost = { [id] = 1 }, draw = {}, pull = {}, list = {},
-        pulling = 0, settled = true, down = down or nil }
+        pulling = 0, rough = {}, draw_rough = {}, down = down or nil }
 end
 
 --- Step 1: what the plan makes and uses of each node, row by row.
@@ -925,7 +927,9 @@ local function solve_rough(job, m)
             cost[n] = s
         end
     end
-    job.settled = false
+    for _, n in ipairs(m) do
+        job.rough[n] = true
+    end
     return work
 end
 
@@ -996,6 +1000,9 @@ local function step_solve(job)
             local s = e.a
             for k, v in ipairs(e.v) do
                 s = s + e.f[k] * (cost[v] or 0)
+                if (job.rough[v]) then
+                    job.rough[m[1]] = true
+                end
             end
             cost[m[1]] = s
             job.i = job.i + 1
@@ -1006,7 +1013,7 @@ local function step_solve(job)
         for _, n in ipairs(m) do
             inside[n] = true
         end
-        local eqs, users, nt, nu, work = {}, {}, {}, {}, 0
+        local eqs, users, nt, nu, work, fed_rough = {}, {}, {}, {}, 0, false
         for _, n in ipairs(m) do
             users[n], nu[n] = {}, 0
         end
@@ -1023,12 +1030,14 @@ local function step_solve(job)
                     end
                 else
                     s = s + e.f[k] * (cost[v] or 0)
+                    fed_rough = fed_rough or job.rough[v] == true
                 end
             end
             eqs[n], nt[n] = { a = s, t = t }, c
             work = work + #e.v + 1
         end
-        sol = { m = m, eqs = eqs, users = users, nt = nt, nu = nu, done = {}, order = {}, hs = {}, hn = {} }
+        sol = { m = m, eqs = eqs, users = users, nt = nt, nu = nu, done = {}, order = {}, hs = {}, hn = {},
+            fed_rough = fed_rough }
         for _, n in ipairs(m) do
             heap_push(sol, nu[n] * nt[n], n)
         end
@@ -1114,6 +1123,9 @@ local function step_solve(job)
     end
     for _, n in ipairs(m) do
         cost[n] = math.max(0, x[n])
+        if (sol.fed_rough) then
+            job.rough[n] = true
+        end
     end
     job.sol = nil
     job.i = job.i + 1
@@ -1127,6 +1139,9 @@ local function step_draw(job, ri)
     local s = r.a
     for k, v in ipairs(r.v) do
         s = s + r.f[k] * (cost[v] or 0)
+        if (job.rough[v]) then
+            job.draw_rough[ri] = true
+        end
     end
     job.draw[ri] = s
     return #r.v + 1
@@ -1158,7 +1173,8 @@ local function step_modules(job, ri, surface)
             end
         end
         job.list[#job.list + 1] = { ri = ri, row = row, have = have, draw = d, saves = saves, modules = modules,
-            per_module = modules > 0 and saves / modules or 0, status = status, info = info, products = products }
+            per_module = modules > 0 and saves / modules or 0, status = status, info = info, products = products,
+            rough = job.draw_rough[ri] }
     end
     return PROD_INFO_WORK
 end
@@ -1191,12 +1207,16 @@ end
 -- Malls (groups that make only things the plan doesn't count) are left out: they stop once
 -- stocked. So are groups the plan runs at 1% or more: their extra output backs up, or feeds a
 -- group further along that is listed (a costlier maker doing a cheaper one's work shows in
--- Made by: runs against now). A group whose biggest-cost ingredient is the main product of another listed group
+-- Made by: runs against now). Nor are groups that took a trickle over the hour (DOWN_TINY_ITEM,
+-- DOWN_TINY_FLUID) and take nothing right now. A group whose biggest-cost ingredient is the main product of another listed group
 -- higher in the list follows that one and is shown in its row: its draw goes through that group
 -- already.
 
 --- Work units a statistics read counts for.
 local STAT_WORK = 20
+--- Groups that took less than this beyond the plan over the past hour (per second: 0.1 a
+--- minute of an item, 1 a minute of a fluid) and take nothing right now aren't listed.
+local DOWN_TINY_ITEM, DOWN_TINY_FLUID = 0.1 / 60, 1 / 60
 --- Groups run at least this share of their buildings for the targets aren't listed.
 local DOWN_RUNS = 0.01
 --- Work units a building's craft count counts for.
@@ -1360,6 +1380,7 @@ end
 ---@field sink boolean it makes no items or fluids
 ---@field products string[] what it makes that the plan counts
 ---@field followers BCE.DownRow[] the groups that follow it
+---@field rough boolean its draw uses a cost with no exact answer (job.rough)
 ---@field up BCE.DownRow?
 
 --- Statistics key of a node ("i:name:quality" or "f:name": a fluid's temperatures share one),
@@ -1382,13 +1403,14 @@ end
 ---@param job BCE.ProdJob
 ---@param a table
 ---@return number
+---@return boolean rough it has no exact answer (job.rough)
 local function input_cost(job, a)
     if (a.id == job.id) then
-        return 1
+        return 1, false
     end
     local cost, made = job.cost, job.made
     if (cost[a.id]) then
-        return cost[a.id]
+        return cost[a.id], job.rough[a.id] == true
     end
     local children = job.any_children[a.id]
     if (not children and a.node.type == "any") then
@@ -1398,9 +1420,9 @@ local function input_cost(job, a)
         end
     end
     if (not children) then
-        return 0
+        return 0, false
     end
-    local w, c = 0, 0
+    local w, c, rough = 0, 0, false
     for _, cid in ipairs(children) do
         w = w + (made[cid] or 0)
     end
@@ -1409,10 +1431,11 @@ local function input_cost(job, a)
             local m = made[cid] or 0
             if (m > 0) then
                 c = c + ((cid == job.id) and 1 or (cost[cid] or 0)) * m / w
+                rough = rough or job.rough[cid] == true
             end
         end
     end
-    return c
+    return c, rough
 end
 
 --- Downstream, a group at a time: its products and ingredients in the statistics (each read
@@ -1482,6 +1505,14 @@ local function down_rank(job)
     local result, rows = job.result, job.scan.rows
     local flow, makers, users = job.flow or {}, job.makers or {}, job.users or {}
     local list, work, gathering = {}, 1, 0
+    local tiny = DOWN_TINY_FLUID
+    for _, e in ipairs(result.items) do
+        if (e.id == job.id) then
+            tiny = (e.node and e.node.type == "item") and DOWN_TINY_ITEM or DOWN_TINY_FLUID
+            break
+        end
+    end
+    work = work + #result.items
     for _, g in ipairs(job.groups or {}) do
         local ri, row = g.ri, rows[g.ri]
         local have = result.row_have and result.row_have[ri] or row.count_max
@@ -1502,11 +1533,13 @@ local function down_rank(job)
             end
         end
         local x = result.row_x and result.row_x[ri] or 0
-        local per, via, via_v = 0, nil, 0
+        local per, via, via_v, rough = 0, nil, 0, false
         for _, a in ipairs(row.amounts) do
             if (a.amount < 0) then
-                local v = -a.amount * input_cost(job, a)
+                local c, c_rough = input_cost(job, a)
+                local v = -a.amount * c
                 per = per + v
+                rough = rough or (c_rough and v > 0)
                 if (v > via_v) then
                     via, via_v = a.id, v
                 end
@@ -1517,12 +1550,20 @@ local function down_rank(job)
         -- a group your targets already run (DOWN_RUNS or more) is left out: what it makes
         -- beyond that backs up, or goes to a group further along that is listed itself
         local exact = why == "count" or (why == "made" and makers[why_k] == 1) or (why == "used" and users[why_k] == 1)
-        if (draw > 1e-6 and not (have > 0 and x / have >= DOWN_RUNS)) and not exact then
+        local over = draw > 1e-6 and not (have > 0 and x / have >= DOWN_RUNS)
+        if (over and exact and draw < tiny) then
+            -- a trickle over the hour, and nothing right now (as its "right now" column reads
+            -- it): not listed, nor counted
+            local live = read_live(row, nil, nil)
+            work = work + #(row.entities or {}) + 1
+            over = math.max(0, live.working - x) * per > 1e-6
+        end
+        if (over and not exact) then
             -- can't tell: not listed. Waiting for the first count: counted in the note
             if (g.why_not == "first") then
                 gathering = gathering + #(row.entities or {})
             end
-        elseif (draw > 1e-6 and not (have > 0 and x / have >= DOWN_RUNS)) then
+        elseif (over) then
             local products = {}
             for _, a in ipairs(row.amounts) do
                 if (a.amount > 0 and job.counted[a.id]) then
@@ -1531,7 +1572,8 @@ local function down_rank(job)
             end
             list[#list + 1] = { ri = ri, row = row, have = have, x = x, per = per, ran = ran,
                 exact = exact, why = why, why_not = g.why_not, why_node = why_k and job.key_node[why_k], draw = draw, via = via,
-                main = result.main_of and result.main_of[ri], sink = g.sink, products = products, followers = {} }
+                main = result.main_of and result.main_of[ri], sink = g.sink, products = products, followers = {},
+                rough = rough }
         end
     end
     table.sort(list, function(a, b)
@@ -1571,14 +1613,14 @@ local function down_rank(job)
     job.list, job.beyond, job.gathering = heads, #list, gathering
     -- the working tables aren't needed any more
     job.made, job.used, job.charge, job.cost, job.any_children = nil, nil, nil, nil, nil
-    job.vars, job.eq, job.rexpr, job.sccs = nil, nil, nil, nil
+    job.vars, job.eq, job.rexpr, job.sccs, job.rough = nil, nil, nil, nil, nil
     job.flow, job.key_node, job.groups, job.makers, job.users, job.istats, job.fstats = nil, nil, nil, nil, nil, nil, nil
     job.base, job.now = nil, nil
     return work + #list
 end
 
 --- Runs a job for up to `budget` work units. True when it's done: the answer is in job.list,
---- job.pulling and job.settled.
+--- job.pulling.
 ---@param job BCE.ProdJob
 ---@param budget number
 ---@return boolean
@@ -1653,7 +1695,7 @@ function detail.productivity_step(job, budget)
                 end)
                 -- the working tables aren't needed any more
                 job.made, job.used, job.charge, job.cost, job.any_children = nil, nil, nil, nil, nil
-                job.vars, job.eq, job.rexpr, job.sccs = nil, nil, nil, nil
+                job.vars, job.eq, job.rexpr, job.sccs, job.rough = nil, nil, nil, nil, nil
                 job.phase = "done"
             else
                 used = step_modules(job, job.pull[job.i], surface)
@@ -1670,7 +1712,7 @@ end
 --- The Downstream section's job: step it with detail.productivity_step. When it's done, job.list
 --- holds the chain heads (BCE.DownRow, the known ones first, biggest draw first), job.beyond how
 --- many groups went past the plan, job.span the ticks the craft counts cover (nil: none yet;
---- then job.first_at is the tick a new job can count), and job.settled is as for Productivity.
+--- then job.first_at is the tick a new job can count). A row's rough is as for Productivity.
 ---@param scan BCE.Scan
 ---@param result BCE.Result
 ---@param id string
@@ -1695,12 +1737,11 @@ end
 ---@param force LuaForce
 ---@return BCE.ProdRow[] list
 ---@return integer pulling
----@return boolean settled
 ---@return integer work
 function detail.productivity(scan, result, id, force)
     local job = detail.productivity_start(scan, result, id, force)
     detail.productivity_step(job, math.huge)
-    return job.list, job.pulling, job.settled, job.work
+    return job.list, job.pulling, job.work
 end
 
 detail.read_live = read_live
