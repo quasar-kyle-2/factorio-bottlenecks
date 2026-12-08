@@ -24,7 +24,7 @@ local main_window_name = "bottleneck-calc-extreme_wnd_main"
 ---@field stopped? true the player stopped the last solve; Refresh starts again
 ---@field result? BCE.Result
 ---@field recenter? integer the window grew from the small "working it out" box at this tick: control.lua centers it again
----@field detail_closed? table<string, true> item report sections collapsed (help key: prod, down)
+---@field detail_closed? table<string, true> item report sections collapsed (help key: prod, down, goes-to)
 ---@field byproducts_open? table<string, true> scan row keys whose byproducts the item report shows in full
 ---@field down_job? table the item report's Downstream section being worked out (detail.downstream_start)
 ---@field proj_job? table projects being tried on the solved model (model.whatif_step); paused while their pane is closed
@@ -2637,8 +2637,8 @@ local function detail_separator(parent)
 end
 
 --- The report sections that can be collapsed (by help key): the ones that take a while to work
---- out. The others are always open.
-local COLLAPSIBLE = { prod = true, down = true }
+--- out, and "Goes to", which can be long. The others are always open.
+local COLLAPSIBLE = { prod = true, down = true, ["goes-to"] = true }
 
 --- Whether a report section is expanded (its help key names it).
 ---@param s BCE.PlayerStorage
@@ -3260,7 +3260,9 @@ render_detail = function(parent, s, result)
 
     -- where it goes
     detail_separator(parent)
-    if (#d.consumers == 0) then
+    if (not gui.section_open(s, "goes-to")) then
+        detail_caption(parent, { "gui.bottleneck-calc-extreme-detail-goes-to" }, "goes-to")
+    elseif (#d.consumers == 0) then
         detail_caption(parent, { "gui.bottleneck-calc-extreme-detail-goes-to" }, "goes-to")
         flib_gui.add(parent, { type = "label", caption = { "gui.bottleneck-calc-extreme-detail-no-consumers" } })
     else
