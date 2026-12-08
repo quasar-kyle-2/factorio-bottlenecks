@@ -20,6 +20,7 @@ local main_window_name = "bottleneck-calc-extreme_wnd_main"
 ---@field scan? BCE.Scan
 ---@field built? table being solved
 ---@field solved? table
+---@field cold_work_ref? number the solver work of the last solve from scratch: the progress bar's yardstick for the next
 ---@field scanned_targets? table<integer, LuaEntity> the targets the scan was made for; s.targets differing from it is a change waiting for Apply
 ---@field stopped? true the player stopped the last solve; Refresh starts again
 ---@field result? BCE.Result

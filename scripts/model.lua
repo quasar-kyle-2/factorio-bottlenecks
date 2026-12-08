@@ -1775,9 +1775,9 @@ end
 --- session between Refreshes changes. Measured on a large Py base (2026-11-27): 300 changed
 --- groups warm in about 1 s against about 90 s cold.
 local WARM_MAX_CHANGED = 300
-local WARM_MAX_CHANGED_SHARE = 0.1
+local WARM_MAX_CHANGED_SHARE = 0.15
 --- Columns left locked (gone groups, tried projects) before the model is rebuilt cold.
-local WARM_MAX_DEAD_SHARE = 0.1
+local WARM_MAX_DEAD_SHARE = 0.15
 --- Warm Refreshes in a row before one cold one, so nothing builds up.
 local WARM_MAX_CHAIN = 25
 --- Share of the last cold solve's work a warm Refresh may take (control.lua)

@@ -3,6 +3,8 @@ Version: 2.2.1
 Date: 2026-12-08
   Changes:
     - Item report: "Goes to" can be collapsed, like "Productivity" and "Potential inefficiencies"
+    - The progress % of an analysis from scratch tracks its time better: it no longer sits in the 90s for most of the solve on large bases
+    - Refresh carries on from the last answer through bigger changes: up to 15% of building groups changed or gone (was 10%)
 ---------------------------------------------------------------------------------------------------
 Version: 2.2.0
 Date: 2026-12-07

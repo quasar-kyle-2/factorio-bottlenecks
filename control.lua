@@ -22,11 +22,21 @@ end
 ---@param built table
 ---@return LocalisedString
 local function progress_caption(built)
-    -- Iterations needed, measured on a large Py base (2026-11-19): 2.5-3.7 per item constraint
-    -- from scratch, 0.2-1.3 when continuing after a speed change. Linear up to 90% of the
-    -- estimate, then easing towards 99% so it keeps moving when the solve runs long.
-    local estimate = math.max(1, (built.warm and 0.8 or 3.2) * built.n_constraints)
-    local r = built.lp.iterations / estimate
+    -- r: the share of the solve done, as a share of its time (solver work: the work per tick is
+    -- fixed). From scratch with a yardstick (the work of this player's last solve from scratch;
+    -- the factory changes little between them), the work against it. Otherwise from iterations:
+    -- from scratch 3 to 6 per item constraint, measured on large Py bases (2026-12-08: 6.0 on
+    -- the newest), and the early ones are cheap: work share = iteration share ^ 1.3. Continuing
+    -- after a speed change, 0.2-1.3 per constraint (2026-11-19). Linear up to 90%, then easing
+    -- towards 99% so it keeps moving when the solve runs long.
+    local r
+    if (built.warm) then
+        r = built.lp.iterations / math.max(1, 0.8 * built.n_constraints)
+    elseif (built.work_ref) then
+        r = built.lp.work / built.work_ref
+    else
+        r = (built.lp.iterations / math.max(1, 6 * built.n_constraints)) ^ 1.3
+    end
     local pct = r < 0.9 and 100 * r or 90 + 9 * (1 - math.exp(-(r - 0.9) / 0.5))
     -- a Refresh that carries on from the last answer says so: if it gives up, the bar starts
     -- again from 0 for the analysis from scratch
@@ -87,6 +97,7 @@ local function start_solve(player, from)
     if (not built) then
         built = model.build(s.scan, s.overrides, true, s.speeds, nil, s.no_void)
         built.epoch = storage.cold_epoch or 0
+        built.work_ref = s.cold_work_ref
     end
     -- voidable marks on items that are voidable anyway do nothing and can't be seen to unmark
     for id, _ in pairs(built.dead_marks or {}) do
@@ -491,6 +502,7 @@ script.on_event(defines.events.on_tick, function(e)
                 if (built.cold) then
                     -- the yardstick for how long a warm Refresh may take
                     built.cold_work = built.lp.work
+                    s.cold_work_ref = built.lp.work
                     built.cold = nil
                     built.warm_chain = 0
                 end
