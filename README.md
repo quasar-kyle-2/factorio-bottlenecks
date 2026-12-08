@@ -39,21 +39,21 @@ under a second even on a large base.
 
 Refresh does the same when the factory changed only a little since the last answer: buildings
 added or removed, other modules or recipes, ghosts. It matches the new scan's building groups to
-the last plan, changes what changed, and lets the solver carry on from there (a dual simplex
-brings the plan back within the new limits). The answer is the same as working it out from
+the last answer, changes what changed, and lets the solver carry on from there (a dual simplex
+brings the answer back within the new limits). The answer is the same as working it out from
 scratch. It starts from scratch anyway after research or a change to the recipes you have
 unlocked (Pyanodon's TURD choices included), mod settings or mods, unlimited items or targets,
 when the factory needs an item it didn't before (or stops needing one), when a few hundred
 building groups changed at once, or when carrying on takes more than a tenth of the work of
 the last full analysis.
 
-- It uses the buildings you already have first, and only plans past them where it has to,
+- It uses the buildings you already have first, and only goes past them where it has to,
   pricing each extra building by how hard it is to fit in (its build cost): its width, a belt,
   pipe or fuel for each thing it uses or makes (plus half for each extra lane when one lane of
   your best belt can't carry it), and 0.05 per MW of power it draws, for the power plant behind
   it. One more building of a group you have is cheaper than a new one, since its belts are
   already there.
-- Between plans of about the same build cost, it picks the one with the lowest running cost
+- Between answers of about the same build cost, it picks the one with the lowest running cost
   (items and fluids handled, and energy), so a power-hungry route doesn't win just because its
   buildings are idle.
 - Each item is counted as if everything it needs were there, so a shortage upstream never hides
@@ -64,7 +64,7 @@ the last full analysis.
   makes are counted like any other item. Fuels made for one kind of building (drill heads, fuel
   rods) are counted too, with the used-up cells they leave, and so is a fluid a building runs on
   for its heat (a turbine's steam, a Pyanodon's reactor's plutonium dioxide): select a turbine as
-  a target at a low speed to put the cost of your power into the plan.
+  a target at a low speed to count the cost of your power too.
 - Items that come from outside (deliveries, hand-feeding, nexelit ore from dig sites) are capped
   at what came in during the last hour.
 - Pyanodon's mega-farms: each launch uses a replicator and grows the crop on the 23 x 23 tiles in
@@ -75,8 +75,8 @@ the last full analysis.
   satellite): the silo uses what's in its rocket, a full rocket per launch, and makes what the
   launch returns. While the rocket is empty between launches, it counts what was in it last.
 - After the results show, it looks for projects: every recipe you have unlocked but don't use,
-  in every building type you can build. The 40 most promising at the plan's prices are each tried on
-  a copy of the solved plan, and the 10 that save the most build cost are listed, with how much
+  in every building type you can build. The 40 most promising at the answer's prices are each tried on
+  a copy of the solved answer, and the 10 that save the most build cost are listed, with how much
   running cost they save.
 
 ## Settings (per player)

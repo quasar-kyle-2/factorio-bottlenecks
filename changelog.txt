@@ -25,6 +25,7 @@ Date: 2026-12-07
     - Item report: buildings with their output full now show what fills it, for example
       "4 output full (hydrogen chloride)", often a byproduct nothing takes.
   Changes:
+    - Tooltips and help no longer call the calculator's results a "plan"
     - Item report: "Made by" now comes before "Goes to"
     - Item report: "Made by" and "Goes to" follow the "Maximum rows per section" setting (was 15)
     - Item report: Productivity can be collapsed, and starts collapsed
