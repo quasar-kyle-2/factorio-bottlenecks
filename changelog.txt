@@ -3,13 +3,9 @@ Version: 2.2.0
 Date: 2026-12-07
   Features:
     - Item report: new "Potential inefficiencies" section: buildings that took the item over the
-      past hour, directly or through its ingredients, beyond what your targets need from them,
-      the biggest first. Some are leaks (they don't feed your targets at all), others costlier
-      routes to your targets. Counted from each building's own craft counter (a quick read of
-      each building at each Refresh, on loading the game, and every 5 minutes while the window
-      is open with the section collapsed), so a group jammed right now keeps its place if it ran
-      for most of the hour. Also shows what each takes right now, which ingredient
-      carries it, and the groups further along the same chain
+      past hour, directly or through its ingredients, beyond what your targets need from them. Some
+      are costlier routes to your targets, others don't support them at all. Useful for finding
+      inefficient production chains leading to shortages
     - Steam engines and turbines selected as targets now take in steam at the speed you set, and
       the plan has to make that steam, so you can count power generation among your factory's
       targets (a rough speed is fine). Pyanodon's nuclear reactors likewise take in their hot uf6
@@ -22,10 +18,8 @@ Date: 2026-12-07
       will usually take the fuel from it. For example, in Pyanodon's, if 5000-degree hot molten
       salt from MOX reactors is your main source of power, select a MOX reactor and the steam
       turbines it leads to
-    - Item report: buildings with their output full now show what fills it, for example
-      "4 output full (hydrogen chloride)", often a byproduct nothing takes.
   Changes:
-    - Tooltips and help no longer call the calculator's results a "plan"
+    - Item report: buildings with their output full now show the item(s) filling it
     - Item report: "Made by" now comes before "Goes to"
     - Item report: "Made by" and "Goes to" follow the "Maximum rows per section" setting (was 15)
     - Item report: Productivity can be collapsed, and starts collapsed
