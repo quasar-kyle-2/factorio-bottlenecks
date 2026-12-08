@@ -14,7 +14,6 @@ Date: 2026-12-07
     - Item report: "Made by" now comes before "Goes to"
     - Item report: "Made by" and "Goes to" follow the "Maximum rows per section" setting (was 15)
     - Item report: Productivity can be collapsed, and starts collapsed
-    - Item report: section captions are beige, like the Items pane's
     - Item report: unlimited items now show in the outputs and byproducts columns
     - Item report: long byproduct lists can be expanded instead of being cut off
     - Item report: Productivity marks only the numbers that come through a loop as rough ("~"),
@@ -27,13 +26,14 @@ Date: 2026-12-07
     - Drill heads, fuel rods and similar fuels count as the lowest tier you can craft
     - Used-up fuel cells and similar leftovers come only from buildings burning that fuel
     - Refresh falls back to a full analysis sooner, and shows "Trying partial refresh..." first
-    - Projects: a full bar now means 4% of build cost (was 2%) or 2% of running cost (was 1%)
+    - Projects: small savings show shorter bars. A full bar takes at least 4% of build cost
+      (was 2%) or 2% of running cost (was 1%)
   Bugfixes:
     - Fixed the window running off the screen when it grows after first opening
     - Fixed a large factory's analysis breaking down with "Restrict voiding" on (targets at 0%)
     - Fixed "Holding back your targets" listing items that weren't holding anything back
     - Fixed a misleading warning about loops when a target was held back by unvoidable items
-    - Fixed items only a target makes showing 0% coverage (spent MOX fuel)
+    - Fixed items only a target makes showing 0% coverage
     - Fixed "Nothing on this surface makes it" for items a target makes. The target now shows
       under "Made by"
 ---------------------------------------------------------------------------------------------------
