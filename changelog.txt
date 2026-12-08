@@ -26,75 +26,31 @@ Date: 2026-12-03
       for most of the hour. Also shows what each takes right now, which ingredient
       carries it, and the groups further along the same chain
   Changes:
-    - Item report: section captions are beige like the Items pane's. Productivity and Potential
-      inefficiencies have an arrow to collapse them, and aren't worked out until you expand them
-      again. Both start collapsed
     - Item report: "Made by" now comes before "Goes to"
-    - Item report: "Made by" and "Goes to" list as many rows as your "Maximum rows per section"
-      setting, instead of 15
-    - Item report: items you set to unlimited in the Items pane now show as green icons in the
-      "outputs" and "byproducts" columns, after the others. Before, they were left out, so a
-      building could look like it made less than it does
-    - Items pane: items you set to unlimited stay listed under Unlimited even when nothing uses
-      them, so you can always right-click them back to counted. Before, they could disappear
-    - Items pane: while you search, items your buildings make that your targets don't need at
-      all show up under a new "Not needed" section, so you can right-click them. With Restrict
-      voiding checked, a byproduct that can't be voided can keep a better recipe from being
-      used, and before, that byproduct couldn't be found anywhere to mark voidable
-    - Items pane: voidable items your targets don't need now say "not needed" instead of "not in
-      the plan"
-    - Item report: those items now also show among a building's byproducts in "Made by"
-    - Item report: a building with more than 3 byproducts shows the first 2 and an arrow that
-      shows all of them (and an arrow to fold them again). Before, the rest were cut off. A
-      row you open stays open
-    - Item report: Potential inefficiencies leaves out groups your targets run at 1% of their
-      buildings or more, instead of 10%, so the list is shorter
-    - Item report: Productivity no longer says to treat all its numbers as rough when buildings
-      feed each other in a loop that gives back more than it takes. Instead, only the numbers
-      that come through such a loop show a "~" (hover over one for why)
-    - "Maximum rows per section" now defaults to 50 instead of 150
-    - Used-up fuel cells and other leftovers of special fuels (the ones traced as inputs) now come
-      only from buildings burning that fuel. Before, a recipe could use them for free when nothing
-      in your factory made them. With "Restrict voiding" on they may pile up unused only when
-      no recipe you have unlocked can recycle them
-    - Refresh gives up on carrying on from the last analysis and starts from scratch sooner:
-      once it takes a tenth of the work of the last full analysis, instead of a quarter. It also
-      starts from scratch sooner when much of the factory changed since the last analysis
-    - While Refresh carries on from the last analysis, the progress text says "Trying partial
-      refresh...", so the bar starting again from 0 when it falls back to a full analysis makes
-      sense
-    - Projects: a full green bar in the "Saves" column now takes at least 4% of the plan's build
-      cost (was 2%), and in the running cost column at least 2% of the plan's running cost (was
-      1%), so small savings show shorter bars
-    - Buildings that differ only in their fuel are now one group. Before, BOFs on coal and BOFs on
-      coarse coal (or with an empty fuel slot) were separate groups, so the plan could idle one
-      of them at random, which then showed under Potential inefficiencies, and a Refresh could
-      change how many groups there were. Fuels with a choice of many (coal and the like, burned
-      gases) stay free. Special fuels that leave nothing behind, such as drill heads and
-      Pyanodon's fuel rods, count as the lowest tier one you can craft: the one whose recipe
-      needs the least research (more energy breaks a tie), so drill heads rather than mega drill
-      heads, and fuel rod mk01 rather than mk05, which costs more per MJ. Fuels that
-      leave something behind, such as fuel cells, still make separate groups, since each needs its
-      own chain to deal with what's left. Suggested new buildings in Projects burn the same fuel
+    - Item report: "Made by" and "Goes to" follow the "Maximum rows per section" setting (was 15)
+    - Item report: Productivity can be collapsed, and starts collapsed
+    - Item report: section captions are beige, like the Items pane's
+    - Item report: unlimited items now show in the outputs and byproducts columns
+    - Item report: long byproduct lists can be expanded instead of being cut off
+    - Item report: Productivity marks only the numbers that come through a loop as rough ("~"),
+      instead of the whole section
+    - Items: unlimited items stay listed even when nothing uses them
+    - Items: search finds items your targets don't need, under a new "Not needed" section, so
+      you can mark them voidable
+    - "Maximum rows per section" defaults to 50 (was 150)
+    - Buildings that differ only in their fuel are now one group
+    - Drill heads, fuel rods and similar fuels count as the lowest tier you can craft
+    - Used-up fuel cells and similar leftovers come only from buildings burning that fuel
+    - Refresh falls back to a full analysis sooner, and shows "Trying partial refresh..." first
+    - Projects: a full bar now means 4% of build cost (was 2%) or 2% of running cost (was 1%)
   Bugfixes:
-    - The window is centered again when it grows from the small box shown while it first works
-      out what your targets need, instead of running off the bottom right of the screen
-    - With "Restrict voiding" on, a large factory's analysis could break down partway through:
-      targets at 0% and a long "Holding back your targets" list of items that weren't the real
-      problem. The analysis now stays accurate, and the list shows the few items really holding
-      your targets back
-    - "Holding back your targets" listed items that weren't holding anything back: fluids such as
-      steam or hot molten salt that a building takes at any temperature in a range, and the
-      products of idle buildings the plan doesn't need. Marking the item at the top of the list
-      voidable is now more likely to free your targets on its own
-    - With "Restrict voiding" on, a target held back by items that can't be voided got a warning
-      about loops. It now points you to "Holding back your targets"
-    - An item that only a target makes, used by the rest of the chain, showed 0% coverage although
-      the plan had it covered (spent MOX reactor fuel in Pyanodon's, when the MOX reactor is a
-      target)
-    - Item report: an item one of your targets makes said "Nothing on this surface makes it". The
-      target now shows under "Made by" with its buildings' status, and "can make" counts it at
-      the speed you set (at most 100%: past that, the extra is buildings you don't have yet)
+    - Fixed the window running off the screen when it grows after first opening
+    - Fixed a large factory's analysis breaking down with "Restrict voiding" on (targets at 0%)
+    - Fixed "Holding back your targets" listing items that weren't holding anything back
+    - Fixed a misleading warning about loops when a target was held back by unvoidable items
+    - Fixed items only a target makes showing 0% coverage (spent MOX fuel)
+    - Fixed "Nothing on this surface makes it" for items a target makes. The target now shows
+      under "Made by"
 ---------------------------------------------------------------------------------------------------
 Version: 2.1.0
 Date: 2026-11-30
