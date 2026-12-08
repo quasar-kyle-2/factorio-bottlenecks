@@ -6,18 +6,9 @@ Date: 2026-12-07
       past hour, directly or through its ingredients, beyond what your targets need from them. Some
       are costlier routes to your targets, others don't support them at all. Useful for finding
       inefficient production chains leading to shortages
-    - Steam engines and turbines selected as targets now take in steam at the speed you set, and
-      the plan has to make that steam, so you can count power generation among your factory's
-      targets (a rough speed is fine). Pyanodon's nuclear reactors likewise take in their hot uf6
-      or plutonium dioxide. Before, these fluids were free. Fuels that get burned (coal, gas,
-      kerosene) are still free
-    - When more than one production chain can feed your generators, the plan picks whichever
-      costs least, which may not be the one you rely on for power. To tie your generators to a
-      particular chain, also select the building at the start of that chain as a target, at a
-      speed that roughly covers your generators. That building now runs anyway, so the plan
-      will usually take the fuel from it. For example, in Pyanodon's, if 5000-degree hot molten
-      salt from MOX reactors is your main source of power, select a MOX reactor and the steam
-      turbines it leads to
+    - Steam engines, turbines and Py reactors as targets now need their steam or heat fluid
+      made, instead of it being free. Burned fuels (coal, gas) are still free. Useful for
+      counting what your power generation uses alongside your other targets
   Changes:
     - Item report: buildings with their output full now show the item(s) filling it
     - Item report: "Made by" now comes before "Goes to"
